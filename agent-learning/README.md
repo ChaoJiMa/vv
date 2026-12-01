@@ -138,6 +138,14 @@
 刷新页面恢复当前句柄对应的对话；进程重启后需从带参业务链接重新验权，再恢复该用户该报告已保存的最近50轮问答，模型追问上下文仍按原规则清空。新历史位于`%LOCALAPPDATA%/ReportAssistant/web-conversations/`，文件名为用户报告范围的摘要，内容仍由DPAPI加密；旧终端/单账号历史保留，不自动猜测归属或迁移。
 详细协议见[网页接口说明](../docs/interfaces/agent-learning/customer-web.md)，实际验证见[页面开发记录](../docs/development/agent-learning/2026-11-30-customer-web-page.md)。
 
+### 本地多用户压测
+
+在`agent-learning/`运行`.venv-web/Scripts/python.exe -X utf8 scripts/load_test_customer_web.py --quick`先检查压测链路；去掉`--quick`执行1、3、5、10、16用户各60秒、每用户3轮的本地持续测试。模拟AI每轮8秒，不读取`.env`、不连接Java或模型，不向8765发送负载；服务端自动使用独立回环端口，退出时关闭自己创建的子进程。真实Cookie/CSRF、用户报告隔离、Conversation来源检查、HTTP/SSE和DPAPI历史仍参与测试，生产限流参数不变。
+
+结果保存于被忽略的`.eval/customer-web-load/<运行时间>/results.json`。正常负载与故意超额测试分进程运行，记录有效问答成功数、首段正文及完成P95、实际同时SSE数、服务进程CPU均值和内存/线程/句柄峰值。极快问答没有预览时，最终事件的首段正文仍计为首个有效回复；心跳不计正文。另验证句柄/任务/报告隔离、同一对话在途拒绝、验权并发、SSE、会话容量、匿名和消息限流、HTTP线程上限。
+
+可用`--levels`、`--duration`、`--turns`、`--reply-seconds`安排有限范围的独立测试；`--boundaries-only`单独复测隔离和超额场景。参数会给既有限流和每轮完成留出预算。脚本不接受外部目标URL或真实用户凭据。模拟流、单指标小报告和短时测试不能证明真实Java/AI容量或长期无泄漏，实际执行结论见[本地压测记录](../docs/development/agent-learning/2026-12-01-customer-web-load-test.md)。
+
 ### 原终端入口
 
 从 `D:\vv` 打开 `agent-learning/main.py` 后可以直接运行。当前解释器缺少启动依赖时，

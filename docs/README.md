@@ -36,6 +36,7 @@
 | [独立客服页面开发](development/agent-learning/2026-11-30-customer-web-page.md) | 报告对话、实时回复、安全修复与复查、Python升级及验收 |
 | [独立客服网页接口](interfaces/agent-learning/customer-web.md) | 单次票据、持续验权、限流、SSE及加密历史边界 |
 | [模块问题与关注项追问](development/agent-learning/2026-12-01-module-attention-followup.md) | 问题模块等同关注项、仅展示关注模块、流式筛选、范围绑定及验证 |
+| [客服本地多用户压测](development/agent-learning/2026-12-01-customer-web-load-test.md) | 独立端口、虚构模型、分档并发、隔离及限流边界、资源与延迟 |
 | [DeepSeek与GPT-6.1 Sol接入](development/agent-learning/2026-10-31-deepseek-provider.md) | 厂商切换、独立密钥、自定义网关、Responses与JSON兼容、Sol在线验证 |
 | [注释和规范建设记录](development/agent-learning/2026-10-30-comments-and-skill.md) | 中文注释、项目级 skill 及验证证据 |
 | [Java 接口对接说明](interfaces/agent-learning/java-business-api.md) | 验证码、登录、报告列表及正文接口契约 |
