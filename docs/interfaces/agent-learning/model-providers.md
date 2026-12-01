@@ -37,11 +37,17 @@ API Key路线使用所选厂商的 `Authorization: Bearer <模型密钥>`；Chat
 
 请求scope为`openid profile email offline_access resource.invoke chatgpt.tokens.use.direct`，resource为`https://api.openai.com/v1`。本机随机账号选择页仅监听127.0.0.1，不记录请求URL或授权码。300秒有界等待；身份校验与订阅权限成功后才启用账号，权限未授予保留注册并禁止推理。凭据和host映射经Windows DPAPI加密存入本应用独立SQLite，无明文备用文件；后台评测不打开浏览器。账号管理脚本仅用于本机维护，不作为客户问答命令展示。
 
-账号推理使用`store=false, stream=true`，input为消息数组，system转developer，本地函数schema放入`report_assistant` namespace；移除预览不支持的max_output_tokens，其余引用/隐私/数值检查和工具预算保持。流只接受完整`response.completed`，失败、断流、未知工具namespace或未完成函数不执行；SDK零重试，原30/90秒预算及4096事件/2000000字节读取上限生效。流式服务失败映射固定SDK服务错误，接入已有回退和评测保护，不输出远端错误正文。无服务端输出硬上限，因此客户端限制不能保证服务端额度精确封顶。API Key路线仍沿用下述非流式协议，不自动混用。
+账号推理使用`store=false, stream=true`，input为消息数组，system转developer，本地函数schema放入`report_assistant` namespace；移除预览不支持的max_output_tokens，其余引用/隐私/数值检查和工具预算保持。流只接受完整`response.completed`，失败、断流、未知工具namespace或未完成函数不执行；SDK零重试，原30/90秒预算及4096事件/2000000字节读取上限生效。流式服务失败映射固定SDK服务错误，接入已有回退和评测保护，不输出远端错误正文。无服务端输出硬上限，因此客户端限制不能保证服务端额度精确封顶。API Key路线默认沿用下述非流式协议，网页正文生成阶段启用流式；授权与计费路线不自动混用。
 
 官方依据：[注册与登录](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)、[账号与会话](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions)、[模型与推理](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)、[预览限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)。真实账号是否具备计划权限及所选模型访问能力，以本人授权和实际完整请求结果为准；离线测试不能证明。
 
 2026-11-10本人完成授权后，本应用gpt-6.1-sol固定无报告短句取得完整响应，授权验证进程正常退出且无stderr；无需API项目充值或API Key回退即可完成该次请求。随后同版本74d0f3125547be42运行3组虚构案例4轮问答，12次请求全部成功通过自动检查并逐轮开发复核：客服语义路由1次、模块/整体总结3次、两个周期的指标与追问各4次（各含3个受控函数工具）。单轮耗时6.141至28.313秒；这些是端到端回合耗时，不能当作每次模型请求延迟或线上吞吐基准。程序semantic_review仍为pending，未做全量或真实Java报告验收，未读取任何个人报告或Codex缓存。证据位于.eval/chatgpt-account-20261110/的独立relogin及smoke目录，同一开发记录说明具体范围。
+
+## 网页实时生成（2026-11-30）
+
+独立客服网页在原模型请求内接收真实增量，通过同源SSE更新临时草稿。OpenAI两种授权模式均使用Responses流；智谱和DeepSeek在正文生成阶段使用Chat Completions流并重建完整content/tool_calls。不增加模型请求，不更换厂商、账号或预算；终端与离线评测的默认调用不变。路由和工具读取阶段不对客户展示增量。
+
+仅将正文及固定`submit_report_analysis`工具的正文交给本地JSON前缀解析器，推理、其他工具参数及引用不进入网页。流式正文只发布完整句子或已结束的正文字符串，先通过与最终回答共用的凭据、命令、外链及业务承诺检查，避免危险半句先显示。当前入口token经执行上下文加入本轮已知凭据检查，不附入模型参数或历史；退出后清理，不串到下一轮。显示仍明确标记待确认，完整结束后执行原有来源、数字、权限检查及DPAPI保存。失败草稿会撤回。草稿的事实结论尚待最终校验；模块分批或修正阶段可重置草稿。断线恢复只订阅已有任务，不重发模型问题；验权失败停止展示并清除草稿。HTTP契约见[网页接口说明](customer-web.md)。
 
 ## DeepSeek 参数与响应
 

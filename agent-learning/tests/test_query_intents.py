@@ -29,8 +29,8 @@ class QueryIntentTests(privacy.NoExternalIO):
     def test_module_directory_aliases_answer_all_modules_with_zero_model_requests(self):
         tools = overview_tools(count=10)
         for question in ('目前有哪些模块', '这份报告包含哪些栏目？', '报告里有什么内容',
-                         '当前报告有几个模块', '能查什么', '请列出所有模块', '模块目录',
-                         '报告的模块有哪些', '报告一共有几个模块', '列一下报告中的模块'):
+                         '能查什么', '请列出所有模块', '模块目录',
+                         '报告的模块有哪些', '列一下报告中的模块'):
             with self.subTest(question=question):
                 conversation, client = self.conversation(tools), script.ScriptClient([])
                 answer = conversation.answer(question, client, 'synthetic-model')
@@ -40,6 +40,27 @@ class QueryIntentTests(privacy.NoExternalIO):
                 self.assertEqual(client.requests, [])
                 self.assertIsNone(conversation.analysis_context)
                 self.assert_customer_text(answer)
+
+    def test_module_count_returns_one_sentence_without_setting_a_selection(self):
+        conversation, client = self.conversation(overview_tools(count=10)), script.ScriptClient([])
+        for question in ('当前报告有几个模块', '报告一共有几个模块', '这份报告的模块总数是多少',
+                         '栏目一共有多少个', '只告诉我报告有多少模块'):
+            with self.subTest(question=question):
+                self.assertEqual(conversation.answer(question, client, 'synthetic-model'), '这份报告有10个模块。')
+                self.assertIsNone(conversation.module_context)
+        self.assertEqual(client.requests, [])
+        answer, context = conversation.analysis.answer('当前报告有几个模块', client, 'synthetic-model')
+        self.assertEqual(answer, '这份报告有10个模块。')
+        self.assertIsNone(context)
+        self.assertEqual(client.requests, [])
+
+    def test_module_count_keeps_other_requests(self):
+        conversation, client = self.conversation(overview_tools(count=10)), script.ScriptClient([])
+        answer = conversation.answer('报告有几个模块，怎么退款', client, 'synthetic-model')
+        self.assertTrue(answer.startswith('这份报告有10个模块。'))
+        self.assertIn(HOTLINE, answer)
+        self.assertNotIn('测试模块', answer)
+        self.assertEqual(client.requests, [])
 
     def test_directory_uses_enabled_template_order_and_preserves_empty_modules(self):
         order, catalog = privacy.fixtures(61.25)
@@ -89,6 +110,8 @@ class QueryIntentTests(privacy.NoExternalIO):
         self.assertFalse(split_catalog_request('目前有哪些模块和风险').listing)
         self.assertFalse(split_catalog_request('我的账号有哪些报告').listing)
         self.assertFalse(split_catalog_request('这个账号的报告有哪些模块').listing)
+        self.assertFalse(split_catalog_request('列出几个模块').listing)
+        self.assertFalse(split_catalog_request('报告有几个高风险模块').listing)
         self.assertFalse(split_catalog_request('身份证号是什么').listing)
 
     def test_catalog_conjunctions_keep_selected_module_scope(self):

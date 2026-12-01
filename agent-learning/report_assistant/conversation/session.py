@@ -8,6 +8,7 @@ from report_assistant.conversation.analysis import AnalysisContext, AnalysisFail
 from report_assistant.security.privacy import PrivacyError
 from report_assistant.conversation.service import local_service_topic, service_reply, service_replies, append_service_answer
 from report_assistant.conversation.local_intents import (split_catalog_request, catalog_answer,
+                                                         module_coverage_query,
                                                          explicitly_requests_overview, permits_failure_lookup,
                                                          permits_single_field_failure_answer,
                                                          permits_single_field_availability)
@@ -167,6 +168,28 @@ class Conversation:
             self.public_history = self.public_history[-8:]
         return answer
 
+    def _module_coverage_answer(self, kind):
+        """用最近保留的小结范围回答模块覆盖、数量或名称。"""
+        shown = self.analysis_context.overview_module_ids if self.analysis_context else None
+        if shown is None:
+            return ('上一轮没有可核对的模块分析，暂无法确认是否有遗漏。' if kind == 'coverage'
+                    else '上一轮没有可核对的模块分析。')
+        modules = self.tools.current_modules()
+        if kind.startswith('shown_'):
+            scope = [module for module in modules if module['module_id'] in shown]
+            answer = f'上一轮的分析覆盖了{len(scope)}个模块'
+        else:
+            scope = [module for module in modules if module['module_id'] not in shown]
+            answer = f'上一轮还有{len(scope)}个模块未纳入分析'
+        if not scope and not kind.startswith('shown_'):
+            verb = '检查' if self.analysis_context.attention_module_ids is not None else '列出'
+            return f'没有遗漏，上一轮已{verb}全部{len(modules)}个模块。'
+        if scope and (kind.endswith('_names') or kind == 'coverage' and len(scope) <= 3):
+            names = [self.analysis.guard.label(module['name']) or '名称暂无法确认的模块'
+                     for module in scope]
+            answer += '：' + '、'.join(names)
+        return answer + '。'
+
     def _analysis_answer(self, question, client, model):
         """执行AI策略或本地命令；加密保存成功后才更新上下文，失败不部分提交。"""
         context, notice, answer = None, "", None
@@ -181,13 +204,22 @@ class Conversation:
             except PrivacyError:
                 pass
             else:
-                catalog = split_catalog_request(question)
-                if catalog.listing:
-                    catalog_prefix = catalog_answer(self.tools, self.analysis.guard)
-                    working_question = catalog.question
-                    next_module_context = tuple(module['module_id'] for module in self.tools.current_modules()) or None
-                    if not working_question:
-                        answer, catalog_prefix = catalog_prefix, ''
+                if coverage_query := module_coverage_query(question):
+                    answer = self._module_coverage_answer(coverage_query)
+                    # 核对不改变上一轮分析范围，继续追问时仍可引用相同的模块与字段。
+                    context, next_module_context = self.analysis_context, self.module_context
+                else:
+                    catalog = split_catalog_request(question)
+                    if catalog.listing:
+                        catalog_prefix = catalog_answer(self.tools, self.analysis.guard, count_only=catalog.count_only)
+                        working_question = catalog.question
+                        if not catalog.count_only:
+                            next_module_context = tuple(module['module_id'] for module in self.tools.current_modules()) or None
+                        if not working_question:
+                            answer, catalog_prefix = catalog_prefix, ''
+                            if catalog.count_only:
+                                # 纯计数不建立新选择，也不打断紧接着对已解读模块的追问。
+                                context, next_module_context = self.analysis_context, self.module_context
                 if answer is None:
                     selection = select_modules(working_question, self.tools,
                                                previous_module_ids=self.module_context)
@@ -250,7 +282,7 @@ class Conversation:
         if answer is None and client is None and not local_command:
             self._record_failure("model_disabled", self._failure_route(selection, explicit_full))
         if (answer is None and not explicit_full and selection is not None
-                and selection.matched and selection.module_ids):
+                and selection.matched and selection.module_ids and not selection.attention):
             # 仅展示本地重新核实的所选范围结果，不发布被拒绝的模型小结，也不增加模型重试。
             answer = selected_module_fallback(
                 self.tools, self.analysis.projection, selection,
@@ -382,5 +414,8 @@ class Conversation:
         self.local_history.append(entry)
         self.last_request, self.last_query, self.last_fields = request, query, query.fields
         self.analysis_context = context
+        if context is not None and context.attention_module_ids:
+            # 下一轮“这些模块”指当前真正展示的关注项，不重新扩展到已隐藏的普通模块。
+            next_module_context = context.attention_module_ids
         self.module_context = next_module_context
         return answer

@@ -6,6 +6,7 @@ import re
 from report_assistant.security.privacy import PrivacyError
 from report_assistant.security.redaction import NAME_LIST, REDACTED, protected_key, redact_text, CREDENTIAL, LABELED_CREDENTIAL
 from report_assistant.security.text import normalized
+from report_assistant.runtime.credentials import credential_values
 from report_assistant.security.answer_validation import (CONTACT, IDENTITY, INJECTION, NUMBER, SAFE_LABEL, SHORT_IDENTIFIER, has_identity_label)
 
 
@@ -39,7 +40,12 @@ class QuestionGuard:
 
     def contains_private(self, text):
         text = normalized(text).casefold()
-        return any(literal in text for literal in self._private)
+        return any(literal in text for literal in self._private | self._runtime_private())
+
+    @staticmethod
+    def _runtime_private():
+        """入口token不属于报告字段；按本轮凭据动态检查，不把值写回工具或共享历史。"""
+        return frozenset(normalized(value).casefold() for value in credential_values())
 
     def _contains_payload_private(self, text):
         """检查已重建协议中的字符串；短编号须独立成词，不能与f1、近1个月等通用标签混淆。
@@ -47,7 +53,7 @@ class QuestionGuard:
         问题仍用严格子串检查；报告文字和明细须先经过本地递归过滤。
         """
         text = normalized(text).casefold()
-        return (any(literal in text for literal in self._private_text)
+        return (any(literal in text for literal in self._private_text | self._runtime_private())
                 or bool(self._short_pattern and self._short_pattern.search(text))
                 or self.blocked_contact(text) or bool(LABELED_CREDENTIAL.search(text)))
 
@@ -57,7 +63,33 @@ class QuestionGuard:
         这里只用于需要有效事实引用的分析段落，不能代替自然问题检查。
         """
         text = normalized(text).casefold()
-        return any(literal in text for literal in self._private_text)
+        return any(literal in text for literal in self._private_text | self._runtime_private())
+
+    def preview_text(self, text):
+        """草稿逐次检查凭据，并暂缓可能跨块拼成已知凭据的后缀。
+
+        此处不宣称数值/来源已核实；这些检查仍在完整答案阶段执行。规范化后再
+        截断，保证分块边界及全角字符不能使已知凭据的前半段提前展示。
+        """
+        original = text
+        text = normalized(text)
+        if text.strip():
+            from report_assistant.security.customer_text import check_customer_text
+            check_customer_text(self, text, max_length=20_000)
+        if (self.contains_analysis_private(text) or self.blocked_label(text)
+                or self.blocked_contact(text)):
+            raise PrivacyError('草稿包含不可展示的内容。')
+        folded, keep = text.casefold(), len(text)
+        for literal in self._private_text | self._runtime_private():
+            size = min(len(literal) - 1, len(folded))
+            while size > 0 and not folded.endswith(literal[:size]):
+                size -= 1
+            keep = min(keep, max(0, len(text) - size))
+        # 检查用规范化文本，显示保留原有中文标点；截断时映射回原文字符边界。
+        if keep < len(text):
+            while original and len(normalized(original)) > keep:
+                original = original[:-1]
+        return original[:20_000]
 
     def statistic_is_private(self, number):
         """禁止个人号码混入统计值；其他业务编号不因长度或重复出现被排除。"""

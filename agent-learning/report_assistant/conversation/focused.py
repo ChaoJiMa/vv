@@ -120,7 +120,10 @@ class FocusedReportRun:
                     "max_calls_per_batch": min(4, 12 - self.total_calls),
                 })})
             # 工具阶段以提交结论工具约束结构；只有不带工具的结论请求启用JSON模式。
-            message = self.strategy._request(self.client, self.model, self.messages, None if final_only else TOOLS, json_mode=final_only)
+            # 模型也可能直接提交结论，再由finish补齐确定目标；这种路径同样要实时显示。
+            # 只预览结论正文，查询工具参数仍由流式适配器丢弃，完整来源稍后统一核验。
+            message = self.strategy._request(self.client, self.model, self.messages, None if final_only else TOOLS,
+                                             json_mode=final_only, preview=True)
             calls = message.tool_calls
             if not calls:
                 try:

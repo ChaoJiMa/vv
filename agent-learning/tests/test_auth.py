@@ -79,6 +79,43 @@ class LoginTests(NoExternalIO):
         self.assertEqual([request.url.path for request in requests], [LOGIN_PATH])
         self.assertFalse(auth.client.follow_redirects)
 
+    def test_startup_can_choose_an_additional_masked_mobile(self):
+        """已有号码仍是默认，选择额外号码时验证码请求与登录请求绑定到同一个账号。"""
+        extra = '13900001234'
+        env = {'REPORT_LOGIN_MODE': 'test', 'REPORT_LOGIN_MOBILE': MOBILE,
+               'REPORT_LOGIN_MOBILES': f'{MOBILE}, {extra}', 'REPORT_TEST_USER_NAME': TEST_USER}
+        for choices, expected in (([''], MOBILE), (['9', '2'], extra)):
+            requests = []
+
+            def respond(request):
+                requests.append(request)
+                data = SMS_CODE if request.url.path == TEST_CODE_PATH else {'token': TOKEN}
+                return httpx.Response(200, json={'code': 200, 'data': data})
+
+            output = io.StringIO()
+            with self.subTest(choices=choices), patch.dict(os.environ, env, clear=True), \
+                    patch('builtins.input', side_effect=choices), redirect_stdout(output):
+                self.assertEqual(login_from_env(TEST_API_BASE_URL, httpx.MockTransport(respond)), TOKEN)
+                self.assertEqual(requests[0].url.params['mobile'], expected)
+                self.assertEqual(json.loads(requests[1].content)['mobile'], expected)
+                self.assertIn('2. 尾号 1234', output.getvalue())
+                self.assertNotIn(MOBILE, output.getvalue())
+                self.assertNotIn(extra, output.getvalue())
+
+    def test_additional_mobile_does_not_reuse_default_account_sms_code(self):
+        """切换到另一账号后只提交其本次输入的验证码。"""
+        extra = '13900001234'
+        fresh_code = '385261'
+        env = {'REPORT_LOGIN_MODE': 'sms', 'REPORT_LOGIN_MOBILE': MOBILE,
+               'REPORT_LOGIN_MOBILES': extra, 'REPORT_LOGIN_SMS_CODE': SMS_CODE}
+        with patch.dict(os.environ, env, clear=True), patch('builtins.input', return_value='2'), \
+                patch('report_assistant.integrations.auth.getpass', return_value=fresh_code) as secret, \
+                redirect_stdout(io.StringIO()), patch('report_assistant.integrations.auth.ReportAuth') as auth:
+            auth.return_value.login.return_value = TOKEN
+            self.assertEqual(login_from_env(TEST_API_BASE_URL), TOKEN)
+            secret.assert_called_once()
+            auth.return_value.login.assert_called_once_with(extra, mode='sms', sms_code=fresh_code, test_user_name='')
+
     def test_test_mode_cannot_contact_other_gateways(self):
         requests = []
         for base in ("https://open.beironsign.com", "https://testopen.beironsign.com.other.invalid",

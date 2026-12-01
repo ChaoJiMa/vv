@@ -8,18 +8,22 @@ from openai import APIStatusError as OpenAIStatusError
 from openai import APITimeoutError as OpenAITimeoutError
 
 from report_assistant.security.privacy import PrivacyError
-from report_assistant.security.answer_validation import CONTACT, assertion_text, check_answer_numbers, has_identity_label
+from report_assistant.security.answer_validation import check_answer_numbers
+from report_assistant.security.answer_claims import check_phone_results, check_application_counts
 from report_assistant.reports.projection import FactProjection
 from report_assistant.security.question_guard import QuestionGuard
 from report_assistant.security.text import normalized
 from report_assistant.conversation.service import SERVICE_REPLIES, service_replies, append_service_answer
 from report_assistant.conversation.targets import QuestionTargets
 from report_assistant.conversation.focused import FocusedReportRun
+from report_assistant.conversation.streaming import AnswerPreview
+from report_assistant.integrations.model import OpenAIResponsesClient
+from report_assistant.runtime.streaming import answer_sink, model_output, collect_chat_stream
 from report_assistant.conversation.analysis_protocol import (
     ROUTE_PROMPT, REPORT_PROMPT, OUT_OF_SCOPE_REPLY, THINKING_ONLY_MODELS,
     AnalysisFailure, function, TOOLS, MODULE_COVERAGE, FINAL_PROMPT,
     BUDGET_INSTRUCTION, MIXED_INSTRUCTION, TARGET_INSTRUCTION,
-    TARGET_FACTS_INSTRUCTION, PROTOCOL_STRINGS, encode, strict_json, AnalysisContext,
+    TARGET_FACTS_INSTRUCTION, MODULE_ATTENTION_INSTRUCTION, PROTOCOL_STRINGS, encode, strict_json, AnalysisContext,
 )
 from report_assistant.conversation.wording import (
     SOCIAL_RISK_HUMAN_REVIEW, SOCIAL_RISK_TAG_PATH, SOCIAL_RISK_LEVEL_PATH, clear_unasked_reason,
@@ -45,7 +49,7 @@ class AnalysisStrategy:
         self.on_summary_reference_failure = on_summary_reference_failure
         self.on_module_availability = on_module_availability
 
-    def _request(self, client, model, messages, tools=None, json_mode=False, overview=False):
+    def _request(self, client, model, messages, tools=None, json_mode=False, overview=False, preview=False, attention_preview=False):
         """唯一的新策略网络出口，检查实际消息且只重建被允许的SDK参数。"""
         thinking_only = model in THINKING_ONLY_MODELS
         options = {"model": model, "messages": messages, "stream": False,
@@ -67,7 +71,13 @@ class AnalysisStrategy:
         except PrivacyError:
             raise AnalysisFailure("payload") from None
         try:
-            response = client.chat.completions.create(**options)
+            sink = answer_sink() if preview else None
+            draft = AnswerPreview(self.guard, sink, attention_only=attention_preview) if sink is not None else None
+            with model_output(draft.feed if draft else None):
+                if draft is not None and not isinstance(client, OpenAIResponsesClient):
+                    response = collect_chat_stream(client, options)
+                else:
+                    response = client.chat.completions.create(**options)
         except (APITimeoutError, OpenAITimeoutError):
             raise AnalysisFailure("timeout") from None
         except (APIConnectionError, OpenAIConnectionError):
@@ -86,7 +96,7 @@ class AnalysisStrategy:
         safe_question = self.guard.question(question)
         catalog = split_catalog_request(safe_question)
         if catalog.listing:
-            directory = catalog_answer(self.tools, self.guard)
+            directory = catalog_answer(self.tools, self.guard, count_only=catalog.count_only)
             if not catalog.question:
                 return directory, None
             # 独立Python调用也按会话入口先消费完整目录分句，剩余诉求仍执行原权限与来源校验。
@@ -107,7 +117,7 @@ class AnalysisStrategy:
             current_ids = tuple(module['module_id'] for module in self.tools.current_modules())
             selected_ids = None if selection.module_ids == current_ids else selection.module_ids
             answer, context = self._overview(safe_question, client, model, mixed=bool(topics),
-                                             module_ids=selected_ids)
+                                             module_ids=selected_ids, attention=selection.attention)
             return (append_service_answer(answer, topics, allow_personal=self.guard.allow_personal)
                     if topics else answer), context
         targets = QuestionTargets(safe_question, self.tools, self.projection, previous)
@@ -137,7 +147,7 @@ class AnalysisStrategy:
                     raise PrivacyError("路由格式无效。")
                 if 'service_topics' in route:
                     self._service_topics(route['service_topics'])
-                if "scope" in route and (type(route["scope"]) is not str or route["scope"] not in {"overview", "focused"}):
+                if "scope" in route and (type(route["scope"]) is not str or route["scope"] not in {"overview", "focused", "attention"}):
                     raise PrivacyError("路由范围无效。")
             elif set(route) != {"route", "use_previous"}:
                 raise PrivacyError("路由格式无效。")
@@ -167,12 +177,13 @@ class AnalysisStrategy:
         service_topics = list(dict.fromkeys([*targets.service_topics, *route.get('service_topics', [])]))
         if self.guard.allow_personal:
             service_topics = [topic for topic in service_topics if topic != 'identity']
-        if (route.get('scope') == 'overview' and targets.is_closed_result_query()
+        if (route.get('scope') in {'overview', 'attention'} and targets.is_closed_result_query()
                 and not explicitly_requests_overview(safe_question)):
             # 仅在全部实质分句都是闭合指标查值时收紧，不能凭命中一个字段截断整体诉求。
             route['scope'] = 'focused'
-        if route.get("scope") == "overview":
-            answer, context = self._overview(safe_question, client, model, mixed=bool(service_topics))
+        if route.get("scope") in {'overview', 'attention'}:
+            answer, context = self._overview(safe_question, client, model, mixed=bool(service_topics),
+                                             attention=route.get('scope') == 'attention')
         else:
             answer, context = self._report(safe_question, client, model, previous if route["use_previous"] else None,
                                            mixed=bool(service_topics), targets=targets)
@@ -200,19 +211,24 @@ class AnalysisStrategy:
                 or len(set(topics)) != len(topics)):
             raise PrivacyError('客服路由主题列表无效。')
 
-    def _overview(self, question, client, model, mixed=False, *, module_ids=None):
-        """覆盖当前模板全部模块，引用只用于核对，不向用户追加字段事实清单。"""
-        if module_ids is None and len(self.tools.current_modules()) > MAX_MODULES:
+    def _overview(self, question, client, model, mixed=False, *, module_ids=None, attention=False):
+        """生成所选范围的小结并记录已展示的模块，供会话本地核对。"""
+        current_ids = tuple(module['module_id'] for module in self.tools.current_modules())
+        if module_ids is None and len(current_ids) > MAX_MODULES:
             raise AnalysisFailure("budget", route="full_report")
         overview = ReportOverview(self.tools, self.projection, self._check_text, strict_json,
                                   check_sourced_text=self._check_sourced_text, module_ids=module_ids,
-                                  collect_availability=self.on_module_availability is not None)
+                                  collect_availability=self.on_module_availability is not None, attention=attention)
 
         def request(messages):
             """复合问题每批与整体总结均限定只答报告，业务说明统一由本地追加。"""
+            if attention:
+                # 问题筛查沿用全范围来源校验；只传固定意图，不能让模型另选报告或创造阈值。
+                messages = [messages[0], {'role': 'system', 'content': MODULE_ATTENTION_INSTRUCTION}, *messages[1:]]
             if mixed:
                 messages = [messages[0], {'role': 'system', 'content': MIXED_INSTRUCTION}, *messages[1:]]
-            return self._request(client, model, messages, json_mode=True, overview=True)
+            return self._request(client, model, messages, json_mode=True, overview=True, preview=True,
+                                 attention_preview=attention)
 
         try:
             answer, refs = overview.run(question, request)
@@ -232,7 +248,10 @@ class AnalysisStrategy:
             self.on_summary_reference_failure('answer', route, overview.summary_reference_failure)
         if overview.availability:
             self.on_module_availability(route, {'theme': self.tools.theme, 'modules': overview.availability})
-        return answer, AnalysisContext(question, refs)
+        # 保留已检查范围以核对遗漏；关注模式另存实际展示项，不能把隐藏正常项当作未检查。
+        reviewed_ids = current_ids if module_ids is None else tuple(module_ids)
+        return answer, AnalysisContext(question, refs, overview_module_ids=reviewed_ids,
+                                       attention_module_ids=overview.attention_module_ids if attention else None)
 
     def _report(self, question, client, model, previous, mixed=False, targets=None):
         """将本轮状态交给独立执行器，保留本策略的请求出口与最终校验。"""
@@ -270,31 +289,21 @@ class AnalysisStrategy:
         if not self.guard.allow_personal and isinstance(text, str) and not phone_context and re.search(r'手机(?:号码|号)', normalized(text)):
             raise PrivacyError('手机业务泛称没有本段来源。')
         self._check_text(text, phone_metric_context=phone_context)
+        check_phone_results(text, source_facts)
 
     def _check_text(self, text, *, phone_metric_context=False):
-        if not isinstance(text, str) or not text.strip() or len(text) > 5000:
-            raise PrivacyError("回答格式无效。")
-        text = normalized(text)
-        # 客户仅通过问答交流；模型不能把内部调试入口或终端指令当作办理步骤。
-        if re.search(r'/(?:orders|find|pick|history|help)\b|```(?:bash|sh|shell|powershell|cmd)\b|'
-                     r'(?:运行|执行|输入)\s*[`“\"]?(?:python(?:\.exe)?|pip|powershell|cmd(?:\.exe)?|curl)\b', text, re.I):
-            raise PrivacyError('回答包含面向内部操作的命令。')
-        if self.guard.contains_analysis_private(text) or self.guard.blocked_contact(text) or self.guard.blocked_label(
-                text, allow_phone_reference=True, phone_metric_context=phone_metric_context) or re.search(r"https?://|[\x00-\x08\x0b-\x1f\x7f]|审批.{0,8}(通过|概率)|授信概率|保证.{0,5}(贷款|下款)|必然导致", text):
-            raise PrivacyError("回答未通过本地检查。")
-        # 仅有统计值和引用不足以支持整体信用评价、正常申请间隔或无风险保证。
-        # 单个分数等级不能扩写为整体信用评价，仍拦截没有事实支持的保证。
-        if re.search(r"无风险|没有任何风险|非常(?:干净|健康)|(?:信用|征信)(?:状况|情况)?良好|申请频率.{0,6}正常|不会.{0,6}(?:不良影响|影响申请)|超越.{0,10}用户|无逾期记录", assertion_text(text)):
-            raise PrivacyError("分析结论超出统计事实范围。")
-        if re.search(r"(?<![a-zA-Z0-9_])[fm]\d+(?![a-zA-Z0-9_])|field_ref|module_ref|report[.\[]|BRS_[A-Z_0-9]+|本轮(?:读取|分析)|已读取|未读取|读取.{0,8}(?:字段|模块)|原始(?:指标|事实|值)|取整前|四舍五入|底层(?:值|数据|数值)|转换前|内部编码|取值逻辑|登记统计字段|页面自定义|未执行评分|依据[（(：:]", text, re.I):
-            raise PrivacyError("客服回答不能展示内部字段或查询过程。")
+        """最终正文与流式草稿复用同一危险项规则，来源许可由调用方传入。"""
+        from report_assistant.security.customer_text import check_customer_text
+        check_customer_text(self.guard, text, phone_metric_context=phone_metric_context)
 
     @staticmethod
     def _can_rebuild_phone_results(targets, facts):
         """手机结果保底还须全问为封闭查值且全部目标已读，未知解释或推断不获资格。"""
         if targets.ambiguous or not targets.report_refs or targets.missing_refs(facts):
             return False
-        if not AnalysisStrategy._has_phone_source([facts[ref] for ref in targets.report_refs]):
+        target_facts = [facts[ref] for ref in targets.report_refs]
+        if not (AnalysisStrategy._has_phone_source(target_facts)
+                or any(fact.get('name', '').startswith('手机号检测结果') for fact in target_facts)):
             return False
         return targets.is_closed_result_query()
 
@@ -333,6 +342,8 @@ class AnalysisStrategy:
             text = natural_missing_text(text, [facts[r] for r in set(sources)])
             self._check_sourced_text(text, [facts[r] for r in sources])
             check_answer_numbers(text, [facts[r] for r in sources])
+            check_application_counts(text, [facts[r] for r in sources],
+                                     {ref: module['name'] for ref, module in self.projection.modules.items()})
             if len(set(sources)) == 1 and facts[sources[0]].get("presentation"):
                 if not re.search(r'分数|评分|分析指数|风险指数|报告指数|分值|得分|\d+\s*分', text):
                     # 引用了评分不代表用户正在问评分；不能把“不知道来源”等无关

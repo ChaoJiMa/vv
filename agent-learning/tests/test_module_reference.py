@@ -32,6 +32,24 @@ class ModuleReferenceTests(NoExternalIO):
         changed = select_modules('解读上述模块', overview_tools(count=2), (20, 21, 22))
         self.assertTrue(changed.error)
 
+    def test_attention_followups_keep_the_verified_module_scope(self):
+        """问题筛查是对既有范围的追问，不能退为位置澄清或扩大到其他模块。"""
+        tools = overview_tools(count=10)
+        for question in ('这些模块有哪些有问题的', '这些模块中哪些有异常',
+                         '这些模块里哪些需要重点关注', '上述模块哪些存在问题',
+                         '哪些需要关注', '哪些有问题', '帮我看看这些模块有哪些有问题的'):
+            with self.subTest(question=question):
+                result = select_modules(question, tools, (22, 20, 21))
+                self.assertEqual(result.module_ids, (20, 21, 22))
+                self.assertEqual(result.error, '')
+                self.assertTrue(result.attention)
+        for previous in (None, (), (999,), (20, 20)):
+            self.assertTrue(select_modules('哪些需要关注', tools, previous).error)
+        mixed = select_modules('这些模块有哪些有问题的，怎么退款', tools, (21, 22))
+        self.assertEqual(mixed.module_ids, (21, 22))
+        self.assertEqual(mixed.remainder, '怎么退款')
+        self.assertTrue(select_modules('这些模块有哪些有问题的和分数', tools, (21, 22)).error)
+
     def test_reference_plus_closed_service_keeps_remaining_question(self):
         result = select_modules('分析这些模块，怎么退款', overview_tools(count=10), (21, 22))
         self.assertEqual(result.module_ids, (21, 22))

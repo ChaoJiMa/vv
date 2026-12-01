@@ -45,7 +45,9 @@ def select_report(api, *, notice=""):
                 return api.load_selected_report(page, records[selected_index - 1]["reportId"])
             except ReportApiError as error:
                 # 刷新列表以反映报告可见性变化，随后显示固定异常文案再询问，
-                # 使用户能在下一次输入前看到重选原因，不输出响应正文或报告值。
-                notice = f"读取失败：{error} 请重新选择，或输入 exit 退出。"
+                # HTTP服务故障等换一份报告不能解决，不能统一提示“重新选择”。
+                # 不输出响应正文、报告值、URL或任何请求头。
+                followup = "请重新选择，或输入 exit 退出。" if error.suggest_reselect else "如需退出请输入 exit。"
+                notice = f"读取失败：{error} {followup}"
         else:
             notice = "请输入当前页的报告序号（如 1），输入后按回车；退出请输入 exit。"

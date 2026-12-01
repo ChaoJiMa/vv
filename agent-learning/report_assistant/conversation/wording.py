@@ -4,6 +4,7 @@ import re
 
 from report_assistant.reports.tools import time_windows
 from report_assistant.reports.projection import normalize_performance_state
+from report_assistant.security.answer_claims import APPLICATION_COUNT_CLAIM
 
 
 _COUNT_GAP = re.compile(r'未提供|未显示|未给出|无法确认|无法确定|暂无|为空|缺失')
@@ -321,14 +322,15 @@ def correct_module_gaps(text, facts, module_name):
             # 数值虽然出现在同一模块内，也必须核对它属于声明的同一个周期。
             if different_provider(match[0]):
                 return match[0]
-            replacement, refs = _application_examples(facts, match[0])
+            # 口语“申请了”也明确问次数；使用同一窗口的规范指标名选来源。
+            replacement, refs = _application_examples(facts, match['window'] + '申请次数')
             verified = re.search(r'为(\d{1,10})次$', replacement)
             if not verified:
                 return match['window'].strip() + '的申请次数请联系人工客服核实'
             used.extend(refs)
             return match[0] if int(match['count']) == int(verified[1]) else replacement
 
-        text = _SINGLE_WINDOW_COUNT.sub(single_window_count, text)
+        text = APPLICATION_COUNT_CLAIM.sub(single_window_count, text)
         text = _REFERENCED_COUNT_GAP.sub(referenced_counts, text)
 
         def counts(match):

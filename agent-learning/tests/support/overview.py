@@ -50,5 +50,11 @@ class OverviewClient:
             value = {"text": "综合各模块，主要可关注申请记录及周期变化，未提供的信息仍需进一步核对。",
                      "module_refs": [payload["modules"][0]["module_ref"]]}
         if self.mutate:
+            if stage == 'modules' and '"needs_attention"' in options['messages'][0]['content']:
+                for row in value['modules']:
+                    row['needs_attention'] = True
             value = self.mutate(stage, value, payload, len(self.requests))
+        elif stage == 'modules' and '"needs_attention"' in options['messages'][0]['content']:
+            for row in value['modules']:
+                row['needs_attention'] = True
         return analysis.response(json.dumps(value, ensure_ascii=False))

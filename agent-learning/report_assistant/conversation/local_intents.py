@@ -1,4 +1,4 @@
-"""当前报告目录的本地意图与输出；不读取报告值、不调用模型、不扩大业务权限。"""
+"""当前报告目录和模块覆盖的本地意图，以及报告回退问法识别。"""
 
 from dataclasses import dataclass, field
 import re
@@ -8,16 +8,34 @@ from report_assistant.security.text import normalized
 from report_assistant.reports.tools import time_windows
 
 
-_COURTESY = r'(?:(?:请|麻烦|帮我|告诉我|列出|列一下|看看|看下|先|小贝|你好|您好|我想知道|我想了解))*'
+_COURTESY = r'(?:请|麻烦|帮我|告诉我|看看|看下|先|小贝|你好|您好|我想知道|我想了解|只告诉我)*'
 _SUBJECT = r'(?:(?:目前|现在|当前)?(?:这份|我的|这个|该|本)?报告(?:里|中|内)?(?:的)?|目前|现在|当前)?'
-_CATALOG = re.compile(_COURTESY + _SUBJECT + r'(?:一共|总共)?(?:都)?(?:'
-                      r'有(?:哪些|什么|多少个|几个)(?:模块|栏目|内容)|'
+_COUNT = r'(?:几个|多少个?)'
+_CATALOG_COUNT = re.compile(_COURTESY + _SUBJECT + r'(?:一共|总共|共有|共)?(?:'
+                            r'(?:有|包含)?' + _COUNT + r'(?:模块|栏目)|'
+                            r'(?:模块|栏目)(?:一共|总共|共)?(?:有)?' + _COUNT + r'|'
+                            r'(?:模块|栏目)(?:总数|数量)(?:有|是)?多少)(?:呢|吗|呀)?')
+_CATALOG = re.compile(_COURTESY + r'(?:列出|列一下)?' + _SUBJECT + r'(?:一共|总共)?(?:都)?(?:'
+                      r'有(?:哪些|什么)(?:模块|栏目|内容)|'
                       r'包含(?:哪些|什么)(?:模块|栏目|内容)|'
-                      r'(?:模块|栏目)(?:列表|目录|有哪些|有什么|有几个)|'
+                      r'(?:模块|栏目)(?:列表|目录|有哪些|有什么)|'
                       r'(?:能|可以)(?:查|查询|看)(?:什么|哪些内容|哪些模块)|'
                       r'列出(?:所有|全部)?(?:模块|栏目))' + r'(?:呢|吗|吧|一下)?')
 _DIRECT_LIST = re.compile(r'(?:请|麻烦)?(?:帮我|给我)?(?:列出|列一下|列)'
                           + _SUBJECT + r'(?:所有|全部)?(?:模块|栏目)(?:呢|吗|吧)?')
+_COVERAGE_PREFIX = r'(?:请问|帮我确认一下|帮我看一下|只告诉我)?'
+_PREVIOUS = r'(?:刚才|上一轮|上一次|刚刚)'
+_NOT_COVERED = r'(?:遗漏|漏掉|(?:没|没有|未)(?:分析|解读|列出))'
+_MODULE_COVERAGE = re.compile(_COVERAGE_PREFIX + r'(?:那|那么)?' + _PREVIOUS + r'?(?:'
+                              r'(?:有没有|还有没有|是否有|还有|有)' + _NOT_COVERED + r'的模块|'
+                              r'模块(?:有没有遗漏|是否有遗漏|都分析完了|都列出[来]?了)|'
+                              r'(?:有没有|有|还|是不是有)?(?:漏了|遗漏了|漏掉了|漏|遗漏|漏掉)模块)'
+                              r'(?:吗|呢|么)?')
+_MISSING_MODULES = re.compile(_COVERAGE_PREFIX + _PREVIOUS + r'?(?:还)?(?:有|剩)?(?:(?P<names>哪些)|'
+                              + _COUNT + r')模块' + _NOT_COVERED + r'了?(?:吗|呢|么)?')
+_SHOWN_MODULES = re.compile(_COVERAGE_PREFIX + _PREVIOUS + r'?(?:一共|总共|共)?'
+                            r'(?:分析|解读|列出|展示|覆盖)了(?:(?P<names>哪些)|'
+                            + _COUNT + r')模块(?:吗|呢|么)?')
 # “和风险”仍属于未知完整诉求；只在连接词后跟明确动作或客服问句时拆开。
 _SPLIT = re.compile(r'[，,。；;！？!?\n]+|(?:并且|然后|同时|以及|并|再|和)'
                     r'(?=帮我|请|分析|解读|总结|查|看|解释|联系|怎么|如何|'
@@ -32,36 +50,54 @@ _ELLIPTIC_POSITION = re.compile(r'(?:请|麻烦)?(?:帮我|给我)?(?:分析|解
 
 @dataclass(frozen=True)
 class CatalogRequest:
-    """是否需列目录及剩余完整诉求；repr不展示原始问题。"""
+    """是否需回答目录问题、是否只报数量，以及剩余完整诉求。"""
 
     question: str = field(repr=False)
     listing: bool = False
+    count_only: bool = False
+
+
+def module_coverage_query(question):
+    """完整匹配上一轮覆盖追问，区分问有无、问数量与问名称。"""
+    text = normalize(question)
+    if _MODULE_COVERAGE.fullmatch(text):
+        return 'coverage'
+    for pattern, scope in ((_MISSING_MODULES, 'missing'), (_SHOWN_MODULES, 'shown')):
+        if match := pattern.fullmatch(text):
+            return scope + ('_names' if match['names'] else '_count')
+    return None
 
 
 def split_catalog_request(question):
     """只消费完整目录分句；未知或附加分析不能因关键词命中而被截断。"""
-    parts, remaining, listing = _SPLIT.split(normalized(question)), [], False
+    parts, remaining = _SPLIT.split(normalized(question)), []
+    listing, counting = False, False
     for part in parts:
         part = _LINK.sub('', part.strip())
         if not part:
             continue
-        if _CATALOG.fullmatch(normalize(part)) or _DIRECT_LIST.fullmatch(normalize(part)):
+        text = normalize(part)
+        if _CATALOG_COUNT.fullmatch(text):
+            counting = True
+        elif _CATALOG.fullmatch(text) or _DIRECT_LIST.fullmatch(text):
             listing = True
         else:
             remaining.append(part)
-    if listing:
+    if listing or counting:
         # 仅当同句已明确要目录时，“分析前三个”才可指向该目录的模块；
         # 带“字段/人员”等其他对象或未闭合片段保留原文，不推断整份报告范围。
         remaining = [part + '模块' if _ELLIPTIC_POSITION.fullmatch(normalize(part)) else part
                      for part in remaining]
-        return CatalogRequest('，'.join(remaining), True)
+        return CatalogRequest('，'.join(remaining), listing=True, count_only=not listing)
     return CatalogRequest(question)
 
 
-def catalog_answer(tools, guard):
-    """按报告模板顺序列全部启用模块，名称经当前会话守卫，不暗示已读业务结果。"""
+def catalog_answer(tools, guard, *, count_only=False):
+    """按问题返回启用模块总数或目录，名称经当前会话守卫。"""
     modules = tools.current_modules()
-    if not modules:
+    if count_only:
+        answer = f'这份报告有{len(modules)}个模块。'
+    elif not modules:
         answer = '这份报告当前没有可列出的模块。'
     else:
         rows = [f'{index}. {guard.label(module["name"]) or "名称暂无法确认的模块"}'

@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import json
+from typing import Optional
 from report_assistant.security.privacy import PrivacyError
 from report_assistant.security.text import string_leaves
 from report_assistant.conversation.rules import CUSTOMER_RULES
@@ -9,8 +10,9 @@ from report_assistant.conversation.overview import OverviewValidationError
 
 ROUTE_PROMPT = """判断问题属于报告分析、贝融客服还是服务范围以外。仅输出JSON对象。
 输入JSON只含当前question和has_previous_report布尔状态；该状态不含旧问题或报告结果。
-报告查询/分析输出：{"route":"report","use_previous":true或false,"scope":"overview或focused"}。
-解读整份报告、按模块总结或整体关注事项用overview；只问某个模块、字段、周期或具体含义用focused。
+报告查询/分析输出：{"route":"report","use_previous":true或false,"scope":"overview或focused或attention"}。
+解读整份报告或按模块总结用overview；只问某个模块、字段、周期或具体含义用focused。询问报告哪些模块有问题、哪些需要关注、只看风险点时用attention：检查对应范围，但只展示有依据需要关注的模块，不总结正常模块或把关注猜成栏目名。
+只问模块目录、数量或刚才的模块覆盖情况时，不启动整份报告分析。复合问题只有请求了整体解读或评估整体情况时才用overview。
 只查询具体指标时，不能因为问题提到报告就选择overview；只有明确需要整份报告解读或整体关注事项时才扩大范围。
 问候或客服咨询输出：{"route":"service","use_previous":false,"topic":"从下列主题选择"}。
 服务主题：greeting问候；human人工联系；appeal数据异议申诉；refund退款咨询；data_source整体数据来源；loan能否贷款；score_vs_loan高分仍未获贷；application_frequency申请多久一次合适；identity查看姓名证件；report_list名下有哪些报告；attention澄清关注内容。
@@ -123,12 +125,13 @@ FINAL_PROMPT = {
 }
 BUDGET_INSTRUCTION = "以下是剩余查询预算；总调用及每批限制必须同时满足。优先读取少量代表字段，已有事实后及时提交结论，不必遍历所有模块。"
 MIXED_INSTRUCTION = "本轮也包含客服咨询，程序会在报告回答后另行补充固定客服说明。你只查询和回答报告指标部分，不讨论退款、人工、数据提供方或能否获贷，不生成客服政策、办理建议或热线，也不要省略用户的报告查询。"
+MODULE_ATTENTION_INSTRUCTION = "用户所说有问题的模块就是需要关注的模块。本轮只展示有明确依据需要关注的模块及原因，不总结或罗列不需要关注的模块，不追加整份报告总结，也不把关注猜成栏目名。逐个检查本地给出的模块范围，按needs_attention布尔标记筛选；普通记录及缺失信息不能直接判为异常，不自创次数、金额或风险阈值。没有明确关注项时简短说明，不声称全部正常或无风险。保留原覆盖、来源、数字及核验检查。"
 TARGET_INSTRUCTION = "以下是程序按本轮明确问法确认的查询目标。逐项回应这些指标的周期和口径，不能把未查询当作没有数据；范围结果保留展示原文的单位和边界，解释只谈指标含义，不补新的换算数值；其他不确定诉求仍按用户原问核对。字段引用只是目录，不是已读取事实；只使用实际读取并通过检查的结果。"
 TARGET_FACTS_INSTRUCTION = "以下是程序为补齐本轮明确问题而核验的结果。每项都须回应；已有值不能改称未提供，不混用次数与机构数、不同周期或不同金额口径。只写客户需要的结果和必要解释。"
 # 仅授权程序定义的完整协议字符串；不从本轮问题、模型回包或报告原值生成白名单。
 PROTOCOL_STRINGS = (string_leaves(TOOLS) | string_leaves(FINAL_PROMPT) | {
     ROUTE_PROMPT, REPORT_PROMPT, MODULE_COVERAGE, BUDGET_INSTRUCTION, MIXED_INSTRUCTION,
-    TARGET_INSTRUCTION, TARGET_FACTS_INSTRUCTION,
+    TARGET_INSTRUCTION, TARGET_FACTS_INSTRUCTION, MODULE_ATTENTION_INSTRUCTION,
     "model", "messages", "stream", "thinking", "enabled", "disabled", "max_tokens", "timeout",
     "tools", "tool_choice", "auto", "response_format", "json_object", "role", "system", "user",
     "assistant", "tool", "content", "tool_calls", "tool_call_id", "id", "arguments", "function",
@@ -167,6 +170,10 @@ def strict_json(text):
 
 @dataclass(frozen=True)
 class AnalysisContext:
-    """仅保存通过检查的上一报告问题及引用，不保存完整答案、工具结果或思维链。"""
+    """保存受限问题、引用及本地模块范围；关注筛选区分已检查与已展示范围。"""
     question: str
     field_refs: tuple
+    # None表示没有模块分析；关注模式保存已检查范围，普通模式对应已列出的小结范围。
+    overview_module_ids: Optional[tuple] = None
+    # 关注筛选时区分已检查范围与实际展示范围；None表示普通分析，空元组表示无关注项。
+    attention_module_ids: Optional[tuple] = None

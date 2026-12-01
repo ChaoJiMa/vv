@@ -413,7 +413,10 @@ class QuestionTargets:
             # 日期仅等价化完整日期格式；区间可使用同义连接符，但不换算单位。
             compact = re.sub(r'\s|[~～至到—–]', '', normalized(text))
             anchor = re.sub(r'\s|[~～至到—–]', '', normalized(value))
-            matched = bool(anchor) and anchor in compact
+            # 已登记的二元结论按完整结果匹配，防止“不一致”包含“一致”造成漏检。
+            matched = (bool(re.search(r'(?<!不)' + re.escape(anchor), compact))
+                       if fact.get('name', '').startswith('手机号检测结果') and anchor == '一致'
+                       else bool(anchor) and anchor in compact)
             dates = answer_numeric_content(value)[2]
             if dates:
                 matched = dates <= answer_numeric_content(text)[2]

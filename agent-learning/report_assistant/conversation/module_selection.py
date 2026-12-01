@@ -20,13 +20,21 @@ _ORDINAL = re.compile(_PREFIX + _ORDINAL_BODY + _UNIT)
 _EDGE = re.compile(_PREFIX + _EDGE_BODY + _UNIT)
 # 倒装与位置追问仍须完整命中有限句式，避免只看见“前三个”就吞掉同句其他诉求。
 _POST_PREFIX = r'(?:请|麻烦|我想|想)?(?:帮我|给我)?(?:把|将)?(?:(?:当前|这份|我的|本|该)?报告(?:中|里|的)?)?'
-_POST_SUFFIX = r'(?:分别)?(?:分析|解读|总结|解释|看看|看)(?:一下|下)?(?:呢|吧)?|(?:分别)?(?:怎么样|情况如何|是什么情况|什么情况|有哪些问题|有什么问题|有什么值得关注)|呢|吧'
+# 问题筛查仍须整句消费；省略主语的“哪些需要关注”只复用已核实的前文范围。
+_ATTENTION_QUERY = (r'(?:(?:里面|里|中|当中|之中)的?)?(?:都)?(?:有哪些|哪些|哪几个)'
+                    r'(?:模块|栏目)?(?:是)?(?:有问题|有异常|存在问题|存在异常|需要(?:重点)?关注)'
+                    r'(?:的)?(?:呢|吗|么)?')
+_ATTENTION_FOLLOWUP = re.compile(_POST_PREFIX + _ATTENTION_QUERY)
+_ATTENTION_WORDS = re.compile(r'问题|异常|关注')
+_POST_SUFFIX = (r'(?:分别)?(?:分析|解读|总结|解释|看看|看)(?:一下|下)?(?:呢|吧)?|'
+                r'(?:分别)?(?:怎么样|情况如何|是什么情况|什么情况|有哪些问题|有什么问题|有什么值得关注)|呢|吧|'
+                + _ATTENTION_QUERY)
 _RANGE_POST = re.compile(_POST_PREFIX + _RANGE_BODY + _MODULE_UNIT + '(?:' + _POST_SUFFIX + ')')
 _ORDINAL_POST = re.compile(_POST_PREFIX + _ORDINAL_BODY + _MODULE_UNIT + '(?:' + _POST_SUFFIX + ')')
 _EDGE_POST = re.compile(_POST_PREFIX + _EDGE_BODY + _MODULE_UNIT + '(?:' + _POST_SUFFIX + ')')
 # “这些模块”只承接上一轮实际展示的目录范围；完整句式以外不能猜为整份报告。
 _REFERENCE = r'(?:这些|上述|这几个|那几个|刚才(?:提到|列出)的|前面(?:提到|列出)的|上面(?:提到|列出)的)(?:模块|栏目)'
-_REFERENCE_ACTION = re.compile(_PREFIX + _REFERENCE + r'(?:呢|吧)?')
+_REFERENCE_ACTION = re.compile(_PREFIX + _REFERENCE + r'(?:呢|吧|' + _ATTENTION_QUERY + ')?')
 _REFERENCE_POST = re.compile(_POST_PREFIX + _REFERENCE + '(?:' + _POST_SUFFIX + ')')
 _REFERENCE_HINT = re.compile(_REFERENCE)
 # 不能解析的位置表达只澄清，不回到语义模型去猜全报告范围；长数字也要捕捉。
@@ -43,6 +51,7 @@ class ModuleSelection:
     matched: bool = False
     error: str = ''
     remainder: str = field(default='', repr=False)
+    attention: bool = False
 
 
 def _integer(text):
@@ -63,12 +72,15 @@ def _integer(text):
 def select_modules(question, tools, previous_module_ids=None):
     """完整匹配位置或上轮模块指代并绑定当前目录；无可靠前文时只澄清。"""
     modules, positions, remaining, matched = tools.current_modules(), set(), [], False
+    attention = False
     for raw in _SPLIT.split(normalized(question)):
         text = normalize(raw)
         if not text:
             continue
-        if _REFERENCE_ACTION.fullmatch(text) or _REFERENCE_POST.fullmatch(text):
+        if (_REFERENCE_ACTION.fullmatch(text) or _REFERENCE_POST.fullmatch(text)
+                or _ATTENTION_FOLLOWUP.fullmatch(text)):
             matched = True
+            attention |= bool(_ATTENTION_WORDS.search(text))
             allowed = {module['module_id'] for module in modules}
             # 前文范围只能由会话本地提交；模型、旧报告或无效ID不能借“这些”扩大权限。
             if (not isinstance(previous_module_ids, (tuple, list)) or not previous_module_ids
@@ -87,6 +99,7 @@ def select_modules(question, tools, previous_module_ids=None):
             remaining.append(raw.strip())
             continue
         matched = True
+        attention |= bool(_ATTENTION_WORDS.search(text))
         values = match.groupdict()
         if 'start' in values:
             first, last = _integer(values['start']), _integer(values['end'])
@@ -100,7 +113,7 @@ def select_modules(question, tools, previous_module_ids=None):
             return ModuleSelection(matched=True, error=(f'这份报告当前有{len(modules)}个模块，请按目录中实际存在的位置指定解读范围。'))
         positions.update(range(first - 1, last))
     ids = tuple(module['module_id'] for index, module in enumerate(modules) if index in positions)
-    return ModuleSelection(ids, matched, remainder='，'.join(remaining))
+    return ModuleSelection(ids, matched, remainder='，'.join(remaining), attention=attention)
 
 
 def selected_module_fallback(tools, projection, selection, *, on_degradation=None):

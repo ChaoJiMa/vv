@@ -94,7 +94,7 @@ class ChatGPTModelTests(privacy.NoExternalIO):
                 if kind == 'disconnected':
                     return self.events({'type': 'response.output_text.delta', 'delta': 'SYNTHETIC_PARTIAL_PRIVATE'})
                 if kind == 'namespace':
-                    return self.stream(support.tool('get_report_catalog', {}), namespace='unapproved')
+                    return self.stream(support.call('get_report_catalog', {}), namespace='unapproved')
                 return self.stream(support.route(), status=kind)
             answer = Conversation(support.analysis_tools(), strategy='analysis').answer(
                 '分析报告中的指数', self.client(handler), OPENAI_DEFAULT_MODEL)

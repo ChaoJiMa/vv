@@ -19,6 +19,7 @@ from report_assistant.integrations.http import ReportApiError, TEST_API_BASE_URL
 # base_url 只配置网关地址，避免在调用时重复拼接服务前缀。
 TEST_CODE_PATH = "/report/openService/verify-code/sendGeneral"
 LOGIN_PATH = "/useragent/bg/companyUser/login"
+LOGIN_MOBILE_PATTERN = re.compile(r"1[3-9][0-9]{9}")
 
 
 class ReportAuth:
@@ -51,7 +52,7 @@ class ReportAuth:
         """
         if mode not in {"test", "sms"}:
             raise ReportApiError("REPORT_LOGIN_MODE 只能是 test 或 sms。")
-        if not isinstance(mobile, str) or not re.fullmatch(r"1[3-9][0-9]{9}", mobile.strip()):
+        if not isinstance(mobile, str) or not LOGIN_MOBILE_PATTERN.fullmatch(mobile.strip()):
             raise ReportApiError("请输入有效的 11 位登录手机号，或配置 REPORT_LOGIN_MOBILE。")
         mobile = mobile.strip()
         if mode == "test":
@@ -83,6 +84,32 @@ class ReportAuth:
         return token.strip()
 
 
+def _select_login_mobile(default_mobile, additional_mobiles):
+    """返回本轮手机号。已有默认号码排在首位，菜单仅回显各账号尾号。"""
+    candidates = dict.fromkeys(mobile for part in (default_mobile, *additional_mobiles.split(','))
+                               if (mobile := part.strip()))
+    if not candidates:
+        return input('请输入登录手机号：').strip()
+    if any(not LOGIN_MOBILE_PATTERN.fullmatch(mobile) for mobile in candidates):
+        raise ReportApiError('本地登录手机号配置含无效号码，请填写 11 位手机号。')
+    mobiles = list(candidates)
+    if len(mobiles) == 1:
+        return mobiles[0]
+
+    print('请选择登录手机号：')
+    for index, mobile in enumerate(mobiles, 1):
+        print(f'{index}. 尾号 {mobile[-4:]}' + ('（默认）' if index == 1 else ''))
+    while True:
+        choice = input('请输入序号，回车使用默认账号：').strip()
+        if not choice:
+            return mobiles[0]
+        # 用候选序号匹配，避免把任意长的输入当整数转换或回显用户输入。
+        for index, mobile in enumerate(mobiles, 1):
+            if choice == str(index):
+                return mobile
+        print('请选择列表中的有效序号。')
+
+
 def login_from_env(base_url, transport=None):
     """读取登录配置并补齐终端输入，返回 token 给调用者，不写回环境或配置文件。
 
@@ -96,14 +123,19 @@ def login_from_env(base_url, transport=None):
     # 确保绕过本配置入口、直接调用登录类时仍受测试环境限制。
     if mode == "test" and validate_gateway(base_url) != TEST_API_BASE_URL:
         raise ReportApiError("test 登录模式仅允许连接 testopen.beironsign.com 测试网关。")
-    mobile = os.getenv("REPORT_LOGIN_MOBILE", "").strip() or input("请输入登录手机号：").strip()
+    default_mobile = os.getenv('REPORT_LOGIN_MOBILE', '').strip()
+    additional_mobiles = os.getenv('REPORT_LOGIN_MOBILES', '')
+    mobile = _select_login_mobile(default_mobile, additional_mobiles)
     test_user_name = os.getenv("REPORT_TEST_USER_NAME", "").strip()
     if mode == "test" and not test_user_name:
         test_user_name = input("请输入测试联调用户名：").strip()
     sms_code = ""
     if mode == "sms":
-        # 验证码优先取本次配置；没有配置时用 getpass，避免普通终端输入回显。
-        sms_code = os.getenv("REPORT_LOGIN_SMS_CODE", "").strip() or getpass("请输入已获取的登录验证码（不回显）：").strip()
+        # 已配置验证码沿用单号行为，多号选择时只允许其用于原默认账号。
+        if not additional_mobiles.strip() or mobile == default_mobile:
+            sms_code = os.getenv('REPORT_LOGIN_SMS_CODE', '').strip()
+        if not sms_code:
+            sms_code = getpass('请输入所选手机号已获取的登录验证码（不回显）：').strip()
     auth = ReportAuth(base_url, transport)
     try:
         return auth.login(mobile, mode=mode, sms_code=sms_code, test_user_name=test_user_name)

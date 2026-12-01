@@ -16,6 +16,7 @@ from report_assistant.integrations.http import ReportApiError, post_data, valida
 # 两个接口由同一业务网关转发到不同 Java 服务，因此保留各自服务前缀。
 MY_REPORTS_PATH = "/report-server/my-report/query-user/page"
 REPORT_DATA_PATH = "/core/mobile/report/getReportData"
+USER_INFO_PATH = "/useragent/bg/companyUser/getUserInfoByToken"
 
 
 class ReportApi:
@@ -53,6 +54,18 @@ class ReportApi:
     def close(self):
         """释放报告查询连接，由 main 的 ExitStack 保证退出时调用。"""
         self.client.close()
+
+    def current_user_id(self):
+        """由Java验证当前token并返回稳定userId；不解析token、不接收浏览器自报身份。
+
+        现有接口使用@RequestParam，token放入表单而不是URL；其余用户资料直接丢弃。
+        """
+        data = post_data(self.client, USER_INFO_PATH, form={'token': self.client.headers['token']},
+                         operation='用户身份接口')
+        user_id = data.get('userId') if isinstance(data, dict) else None
+        if not isinstance(user_id, str) or not user_id.strip() or len(user_id) > 256:
+            raise ReportApiError('用户身份接口未返回有效用户标识。')
+        return user_id.strip()
 
     def _post(self, path, payload):
         """沿用当前 token 请求，以固定阶段名称区分列表与正文错误，不显示后端消息。"""

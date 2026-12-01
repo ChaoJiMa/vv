@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff">
+  <title>小贝 · 报告解读助手</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 40 40" fill="none"><path d="M8 24c-4-8 1-16 6-14 1-6 11-6 12 0 5-2 10 6 6 14l-7 8H15L8 24Z" fill="currentColor"/><path d="m14 15 4 14m8-14-4 14M20 11v18" stroke="white" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+        <div><div class="brand-name">小贝<span class="brand-divider"></span><span class="brand-description">报告解读助手</span></div><div class="connection"><span class="connection-dot" id="connection-dot"></span><span id="connection-label">正在连接您的对话</span></div></div>
+      </div>
+      <button class="human-button" id="human-button" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13v-2a8 8 0 0 1 16 0v2M5 12H4a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h2v-6Zm14 0h1a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-2v-6Zm0 6c0 3-3 3-5 3"/></svg><span>联系人工</span></button>
+    </header>
+
+    <main class="thread" id="thread" aria-label="与小贝的对话">
+      <section class="welcome" id="welcome">
+        <div class="welcome-visual" aria-hidden="true"><div class="orbit orbit-one"></div><div class="orbit orbit-two"></div><span class="spark spark-one">✦</span><span class="spark spark-two">✧</span><svg class="welcome-shell" viewBox="0 0 100 100" fill="none"><path d="M17 61C5 41 19 18 33 25c3-19 31-19 34 0 14-7 28 16 16 36L64 83H36L17 61Z" fill="url(#shell-color)"/><path d="m32 38 13 37m23-37L55 75M50 25v50" stroke="#fff" stroke-width="4" stroke-linecap="round"/><defs><linearGradient id="shell-color" x1="20" y1="20" x2="80" y2="90"><stop stop-color="#3ba2ff"/><stop offset="1" stop-color="#056de8"/></linearGradient></defs></svg><span class="visual-note">把复杂的报告，说得简单一点</span></div>
+        <div class="welcome-copy"><span class="eyebrow">您的专属解读助手</span><h1>你好，我是小贝<span class="greeting-dot">。</span><br><span class="heading-soft">一起看懂你的报告</span></h1><p>关于报告里的结果、记录或不明白的地方，<br class="desktop-break">都可以直接问我。</p></div>
+        <div class="question-section"><div class="section-caption"><span>不知道从哪里开始？试试这样问</span><span class="demo-tag" id="demo-tag" hidden>演示会话</span></div>
+          <div class="question-grid">
+            <button class="question-card" data-question="帮我整体解读一下这份报告" type="button"><span class="card-icon icon-report"><svg viewBox="0 0 24 24"><path d="M7 3h7l4 4v14H6V3h1Zm7 0v5h4M9 12h6m-6 4h4"/></svg></span><span><strong>整体看一看</strong><small>帮我解读一下这份报告</small></span></button>
+            <button class="question-card" data-question="我的报告分数是多少" type="button"><span class="card-icon icon-score"><svg viewBox="0 0 24 24"><path d="M5 17a8 8 0 1 1 14 0M12 13l4-4M7 17h10M12 5v2M5 10l2 1m12-1-2 1"/><circle cx="12" cy="13" r="1"/></svg></span><span><strong>了解报告结果</strong><small>我的报告分数是多少？</small></span></button>
+            <button class="question-card" data-question="银行和非银行近7天的申请次数分别是多少" type="button"><span class="card-icon icon-record"><svg viewBox="0 0 24 24"><path d="M4 20h16M7 16v-5m5 5V5m5 11V8"/></svg></span><span><strong>看看申请记录</strong><small>最近的申请情况怎么样？</small></span></button>
+            <button class="question-card" data-question="报告数据有异议该怎么申诉" type="button"><span class="card-icon icon-help"><svg viewBox="0 0 24 24"><path d="M9 9a3 3 0 1 1 4 3c-1 .4-1 1-1 2m0 3h.01"/><circle cx="12" cy="12" r="9"/></svg></span><span><strong>数据有疑问</strong><small>报告里的信息有异议怎么办？</small></span></button>
+          </div>
+        </div>
+      </section>
+      <div class="messages" id="messages" role="log" aria-live="polite" aria-relevant="additions"></div>
+    </main>
+
+    <footer class="composer-area">
+      <div class="banner" id="banner" role="status" hidden></div>
+      <div class="connection-actions" id="connection-actions" hidden><button class="retry-button" id="reconnect-button" type="button">重新连接</button></div>
+      <div class="conversation-hint" id="conversation-hint" hidden><span class="small-shell" aria-hidden="true">✦</span>接着问就好，小贝会结合上下文继续解答。</div>
+      <form class="composer" id="message-form">
+        <label class="sr-only" for="question">输入您的问题</label>
+        <textarea id="question" name="question" rows="1" maxlength="2000" placeholder="想了解报告的哪一部分？直接问小贝吧" aria-describedby="input-hint"></textarea>
+        <div class="composer-bottom"><span class="input-hint" id="input-hint">Enter 发送 · Shift + Enter 换行</span><div class="send-actions"><span class="character-count" id="character-count" hidden></span><button class="send-button" id="send-button" type="submit" aria-label="发送消息" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 11 14-7-5 16-3-7-6-2Zm6 2 8-9"/></svg><span>发送</span></button></div></div>
+      </form>
+      <p class="privacy-note" id="privacy-note">正在为您连接专属对话……</p>
+    </footer>
+  </div>
+  <div class="toast" id="toast" role="status" hidden></div>
+  <dialog id="human-dialog" aria-labelledby="human-title"><div class="dialog-header"><h2 id="human-title">联系人工客服</h2><button type="button" id="close-human" aria-label="关闭人工客服信息">×</button></div><div id="human-contact" class="human-contact"></div><p class="dialog-note">请在服务时间内联系，具体事项由人工核实。</p></dialog>
+</body>
+</html>

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from openai import OpenAI, APIStatusError, APITimeoutError
+from report_assistant.runtime.streaming import emit_model_text, model_sink
 
 
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
@@ -176,8 +177,45 @@ class OpenAIResponsesClient:
         return self._translate(response)
 
     def _complete(self, request):
-        """API Key模式沿用非流式Responses；账号模式覆盖此协议边界。"""
+        """网页有正文接收器时使用真实流；终端和旧评测继续保持原请求方式。"""
+        if model_sink() is not None:
+            return self._collect_stream({**request, 'stream': True})
         return self._client.responses.create(**request)
+
+    def _collect_stream(self, request):
+        """仅转发可见正文及固定提交结论参数；仍等待completed才提交完整工具消息。"""
+        started, size, completed, answer_calls = time.monotonic(), 0, None, set()
+        with self._client.responses.create(**request) as stream:
+            for count, event in enumerate(stream, 1):
+                if time.monotonic() - started > request['timeout']:
+                    raise APITimeoutError(request=httpx.Request('POST', OPENAI_BASE_URL + '/responses'))
+                size += len(event.model_dump_json().encode('utf-8'))
+                if count > 4096 or size > 2_000_000:
+                    self._service_error(502)
+                if event.type in {'response.failed', 'error'}:
+                    self._service_error(429)
+                if event.type == 'response.incomplete':
+                    return SimpleNamespace(status='incomplete', error=None, output=[])
+                if event.type == 'response.output_item.added':
+                    item = event.item
+                    if (item.type == 'function_call' and item.name == 'submit_report_analysis'
+                            and getattr(item, 'namespace', None) in {None, 'report_assistant'}):
+                        answer_calls.add(item.id)
+                elif event.type == 'response.output_text.delta':
+                    emit_model_text(event.delta, 'text:' + str(getattr(event, 'output_index', 0)))
+                elif event.type == 'response.function_call_arguments.delta' and event.item_id in answer_calls:
+                    emit_model_text(event.delta, 'call:' + event.item_id)
+                if event.type == 'response.completed':
+                    completed = event.response
+                    break
+        if completed is None:
+            self._service_error(502)
+        return completed
+
+    def _service_error(self, status):
+        """流断开等失败沿用固定SDK错误，不携带上游错误正文或模型凭据。"""
+        response = httpx.Response(status, request=httpx.Request('POST', OPENAI_BASE_URL + '/responses'))
+        raise APIStatusError('模型服务暂不可用。', response=response, body=None) from None
 
     def _translate(self, response):
         """仅从完整响应提取正文与受控函数调用，不向客户暴露推理或半截答案。"""
@@ -223,7 +261,7 @@ class ChatGPTPlanClient(OpenAIResponsesClient):
         super().__init__('chatgpt-plan-no-api-key', http_client, base_url=OPENAI_BASE_URL)
 
     def _complete(self, request):
-        """使用预览支持的流式协议；完成前丢弃增量，失败和断流不伪装成功。
+        """使用账号支持的真实流式协议；网页可预览正文，失败和断流不伪装成功。
 
         不支持服务端max_output_tokens，改以原请求时限、事件数与输出字节上限中止，
         不增加会话请求/工具预算；客户端限额不能保证服务端用量精确封顶。
@@ -242,24 +280,7 @@ class ChatGPTPlanClient(OpenAIResponsesClient):
             request['tools'] = [{'type': 'namespace', 'name': 'report_assistant',
                                  'description': '当前报告的受控本地只读工具', 'tools': request['tools']}]
         request['extra_headers'] = {'Authorization': 'Bearer ' + token}
-        started, size, completed = time.monotonic(), 0, None
-        with self._client.responses.create(**request) as stream:
-            for count, event in enumerate(stream, 1):
-                if time.monotonic() - started > request['timeout']:
-                    raise APITimeoutError(request=httpx.Request('POST', OPENAI_BASE_URL + '/responses'))
-                # 只计量事件，不写出原事件、思维链、原始错误或增量答案。
-                size += len(event.model_dump_json().encode('utf-8'))
-                if count > 4096 or size > 2_000_000:
-                    self._service_error(502)
-                if event.type in {'response.failed', 'error'}:
-                    self._service_error(429)
-                if event.type == 'response.incomplete':
-                    return SimpleNamespace(status='incomplete', error=None, output=[])
-                if event.type == 'response.completed':
-                    completed = event.response
-                    break
-        if completed is None:
-            self._service_error(502)
+        completed = self._collect_stream(request)
         for item in completed.output:
             if item.type == 'function_call' and (
                     getattr(item, 'namespace', None) not in {None, 'report_assistant'}

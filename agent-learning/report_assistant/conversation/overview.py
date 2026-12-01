@@ -14,6 +14,7 @@ from report_assistant.conversation.wording import (
 )
 from report_assistant.conversation.rules import CUSTOMER_RULES
 from report_assistant.security.answer_validation import assertion_text, check_answer_numbers, duration_source_roles
+from report_assistant.security.answer_claims import check_phone_results, check_application_counts
 from report_assistant.security.module_diagnostics import MAX_MODULE_ID
 from report_assistant.security.text import normalized, string_leaves
 
@@ -65,9 +66,18 @@ MODULE_PROMPT += '\n统计周期优先沿用事实给出的周期原文，不能
 MODULE_PROMPT += '\n引用列表或对象中的时长时，正文明确写出来源中的时长指标全名和原边界；只有该指标有明确且一致的时长值时才复述。明细的日期、备注、统计周期或相邻数字不能用来推算时长。数字纠错时，拿不准就省略该时长，仍概括其他已确认事实。'
 MODULE_NUMERIC_RETRY_PROMPT = MODULE_PROMPT + '\n本次只重新生成给出的一个模块。上一次小结的数字、比例、周期或时长未能通过来源核对；不要重复上一次文字。正文每个数字、比例、周期和时长都须由本条sources中的对应字段及其展示范围支持，漏引时补齐准确字段引用，无法确定时省略该表述。统计周期请直接使用字段给出的周期原文，不改写为“几年内”“几年来”或个人已持续的时长。不得引用其他模块、换算或猜测数字。仍只返回一个modules条目的规定JSON结构。'
 SUMMARY_NUMERIC_RETRY_PROMPT = SUMMARY_PROMPT + '\n本次只重新生成整体总结。上一次总结的数字、比例、周期或时长未能通过已展示模块小结的来源核对；不要重复上一次文字。只能复述module_refs选中小结已出现的数字与周期，无法确定时省略，不补写原字段值、模块计数或新换算。仍只返回规定的text和module_refs结构。'
+MODULE_ATTENTION_PROMPT = re.sub(r'仅输出JSON：[^\n]+\n必须覆盖给出的每个模块[^\n]*', '', MODULE_PROMPT) + '''
+本轮任务是筛选需要关注的模块，不是逐项总结整份报告。先检查给出的全部模块，但只为确有依据需要关注的模块写简短原因；普通记录、无异常的核验结果、仅缺失或暂无法确认的信息不作为关注点，也不编造次数、金额或风险阈值。
+关注原因直接说明已确认的状态或需要核对的记录即可，不为凑解释加入案件日期、时间跨度、金额或条数；不能用日期推算持续时长。仅在具体数字本身是有明确依据的关注点时保留，其他统计不复述。
+只输出JSON：{"modules":[{"module_ref":"给出的模块引用","needs_attention":true,"text":"需要关注的具体原因","sources":["本模块实际事实引用"]}]}。
+必须覆盖给出的每个模块且恰好一次。needs_attention必须为布尔值；不需要关注或无法判断时为false，text必须为空字符串。true时text直接说明关注依据，不复述无关正常结果。sources至少一个且只能属于本模块。先写needs_attention，再写text，便于流式展示只保留关注项。
+'''
+MODULE_ATTENTION_RETRY_PROMPT = MODULE_ATTENTION_PROMPT + '\n只重新判断给出的失败模块，仍按needs_attention/text/sources结构返回。核验结果严格使用原事实，不产生相反结论；正文只谈本模块，不评价整份报告或其他模块。'
+MODULE_ATTENTION_NUMERIC_RETRY_PROMPT = MODULE_ATTENTION_PROMPT + '\n上一次数字、统计周期或时长未通过来源核对。不要重复该表述，不推算时间、合计金额或条数；省略无法核实的数字/时间，只保留其他确有来源的关注依据。若没有其他依据，needs_attention为false且text为空。仍返回原模块筛选JSON结构。'
 OVERVIEW_PROTOCOL = string_leaves({
     "prompts": [MODULE_PROMPT, MODULE_NUMERIC_RETRY_PROMPT, SUMMARY_PROMPT,
-                SUMMARY_NUMERIC_RETRY_PROMPT], "question": "", "modules": [],
+                SUMMARY_NUMERIC_RETRY_PROMPT, MODULE_ATTENTION_RETRY_PROMPT,
+                MODULE_ATTENTION_PROMPT, MODULE_ATTENTION_NUMERIC_RETRY_PROMPT], "question": "", "modules": [], "needs_attention": False,
     "module_ref": "", "module_refs": [], "name": "", "facts": [], "text": "", "sources": [], "unavailable_modules": [],
     "focus_fields": [], "key_facts": [], "field_ref": "", "window": "", "unit": "", "status": "",
     "scope": {"stage": ["modules", "summary"], "module_count": 0,
@@ -125,6 +135,8 @@ class OverviewValidationError(PrivacyError):
         "回答包含未验证数字。": ("numbers", "包含来源未支持的数字或比例"),
         "回答的数字量词与引用指标不一致。": ("numbers", "数量单位与对应指标不一致"),
         "回答包含不一致的周期复述。": ("numbers", "统计周期复述与来源不一致"),
+        "申请次数与对应周期来源不一致。": ("numbers", "申请次数与对应周期来源不一致"),
+        "手机号检测结论与引用结果不一致。": ("claim", "手机号检测结论与引用结果不一致"),
         "phone时长声明没有具名phone指标来源。": ("numbers", "时长或范围与对应指标来源不一致"),
         "phone声明的数值或范围角色未获同指标来源支持。": ("numbers", "时长或范围与对应指标来源不一致"),
         "手机时长关系含未知实质词或其他主体。": ("numbers", "时长或范围与对应指标来源不一致"),
@@ -173,7 +185,7 @@ class ReportOverview:
     """每次整份报告解读独立执行，引用和事实不跨报告或跨会话共享。"""
 
     def __init__(self, tools, projection, check_text, parse_json, check_sourced_text=None, *, module_ids=None,
-                 collect_availability=False):
+                 collect_availability=False, attention=False):
         """绑定模块范围；启用诊断时把取值统计单独留在本地。"""
         self.tools, self.projection = tools, projection
         self.check_text, self.parse_json = check_text, parse_json
@@ -181,6 +193,8 @@ class ReportOverview:
         # 只接受程序从当前模板绑定的模块范围；None保持原全报告契约，空范围不等于全选。
         self.module_ids = module_ids
         self.collect_availability = collect_availability
+        self.attention = attention
+        self.attention_module_ids = ()
         self.availability = []
 
     def _prepare(self):
@@ -312,7 +326,7 @@ class ReportOverview:
             raise PrivacyError("总结包含没有依据的分档判断。")
         # 提示与JSON必须带内部键，但交付正文不能复述它们；只匹配独立英文词。
         technical_key = (r'(?<![a-zA-Z0-9_])(?:field_ref|module_refs?|sources|window|scope|detail_coverage|'
-                         r'focus_fields|key_facts|facts|presentation|status|'
+                         r'focus_fields|key_facts|facts|presentation|status|meaning|'
                          r'module_count|batch_module_count|confirmed_module_count|'
                          r'report_module_count|is_partial)(?![a-zA-Z0-9_])')
         if re.search(r"[\r\n]|(?<![a-zA-Z0-9_])[fm]\d+(?![a-zA-Z0-9_])|" + technical_key
@@ -658,10 +672,13 @@ class ReportOverview:
         if text != section['text']:
             section = self._validate({'text': text or '该模块暂无可展示的结论。', 'sources': section['sources']}, facts)
         section['needs_human'] = needs_human or bool(social_refs and text == SOCIAL_RISK_HUMAN_REVIEW)
+        # 本地纠正结束后再核对实际来源；未匹配到纠正句式也不能发布错周期的次数。
+        check_application_counts(section['text'], [facts[ref] for ref in section['sources']],
+                                 {ref: module['name'] for ref, module in self.projection.modules.items()})
         return section, facts
 
-    def _retry_numeric_module(self, module, question, modules, request):
-        """数字类来源校验失败时只重生成当前模块一次；新结果仍通过完整校验。
+    def _retry_module(self, module, question, modules, request, *, numeric=True):
+        """仅重生成失败模块；关注追问的核验/范围错误共用原全轮一次纠错预算。
 
         原草稿不回传模型，重试只携带当前模块的已投影事实。全轮是否已用重试由
         调用方控制；这里沿用单模块请求预算、全报告范围和原来源权限。
@@ -670,7 +687,9 @@ class ReportOverview:
         payload = encode({"question": question, "modules": [module], "scope": scope})
         if len(payload) > MAX_PAYLOAD_CHARS:
             raise OverviewBudgetError("模块内容超过整体解读预算。")
-        response = request([{"role": "system", "content": MODULE_NUMERIC_RETRY_PROMPT},
+        prompt = ((MODULE_ATTENTION_NUMERIC_RETRY_PROMPT if numeric else MODULE_ATTENTION_RETRY_PROMPT)
+                  if self.attention else MODULE_NUMERIC_RETRY_PROMPT)
+        response = request([{"role": "system", "content": prompt},
                             {"role": "user", "content": payload}])
         if response.tool_calls:
             raise PrivacyError("模块总结不允许额外工具。")
@@ -679,11 +698,35 @@ class ReportOverview:
         if set(value) != {"modules"} or not isinstance(rows, list) or len(rows) != 1:
             raise PrivacyError("模块总结覆盖不完整。")
         row = rows[0]
-        if not isinstance(row, dict) or set(row) != {"module_ref", "text", "sources"} or not isinstance(row["module_ref"], str):
+        keys = {'module_ref', 'text', 'sources'} | ({'needs_attention'} if self.attention else set())
+        if not isinstance(row, dict) or set(row) != keys or not isinstance(row["module_ref"], str):
             raise PrivacyError("模块总结结构无效。")
         if row["module_ref"] != module["module_ref"]:
             raise PrivacyError("模块总结重复或引用其他模块。")
-        return self._module_section(row, module, scope, question)
+        return self._attention_section(row, module, scope, question) if self.attention else self._module_section(row, module, scope, question)
+
+    def _attention_section(self, row, module, scope, question):
+        """筛选标志不放宽事实校验；正常项没有正文，缺失信息不能单独成为关注项。"""
+        if type(row.get('needs_attention')) is not bool:
+            raise PrivacyError('模块总结结构无效。')
+        facts = {fact['field_ref']: fact for fact in module['facts']}
+        self._check_sources(row['sources'], facts)
+        if not row['needs_attention']:
+            if row['text'] != '':
+                raise PrivacyError('模块总结结构无效。')
+            return {'text': '', 'sources': row['sources'], 'needs_attention': False}, facts
+        if not any(facts[ref].get('status') == 'provided' for ref in row['sources']):
+            # 只有缺失/未知来源时不把模型的关注标记展示给用户，也不改称正常。
+            return {'text': '', 'sources': row['sources'], 'needs_attention': False}, facts
+        section, facts = self._module_section(row, module, scope, question)
+        section['needs_attention'] = True
+        return section, facts
+
+    def _retryable(self, error):
+        """数字沿用旧纠错；只有关注追问额外允许固定的核验结论及范围类别，不放行结果。"""
+        reason = OverviewValidationError.REASONS.get(str(error), ('', ''))[0]
+        return reason == 'numbers' or self.attention and (
+            reason == 'scope' or str(error) == '手机号检测结论与引用结果不一致。')
 
     def run(self, question, request):
         """逐批生成模块小结，再单独生成整体总结；含外部路由最多35次请求。"""
@@ -749,11 +792,11 @@ class ReportOverview:
         available = [module for module in modules if module["facts"]]
         sections, facts = {}, {}
         module_scope = self._request_scope(modules, "modules")
-        numeric_retry_used = False
+        correction_used = False
         for batch_index, batch in enumerate(self._batches(available, question, module_scope), 1):
             self._stage, self._batch, self._position = "modules", batch_index, 0
             scope = self._request_scope(modules, "modules", len(batch))
-            response = request([{"role": "system", "content": MODULE_PROMPT},
+            response = request([{"role": "system", "content": MODULE_ATTENTION_PROMPT if self.attention else MODULE_PROMPT},
                                 {"role": "user", "content": encode({"question": question, "modules": batch,
                                                                   "scope": scope})}])
             if response.tool_calls:
@@ -767,7 +810,8 @@ class ReportOverview:
             # 先核完本批所有行的结构和来源；后行明显无效时不浪费一次模型修正。
             for position, row in enumerate(rows, 1):
                 self._position = position
-                if (not isinstance(row, dict) or set(row) != {"module_ref", "text", "sources"}
+                keys = {'module_ref', 'text', 'sources'} | ({'needs_attention'} if self.attention else set())
+                if (not isinstance(row, dict) or set(row) != keys
                         or not isinstance(row["module_ref"], str) or not isinstance(row["text"], str)):
                     raise PrivacyError("模块总结结构无效。")
                 ref = row["module_ref"]
@@ -779,18 +823,34 @@ class ReportOverview:
                 self._position = position
                 ref = row["module_ref"]
                 try:
-                    section, local_facts = self._module_section(row, expected[ref], scope, question)
+                    section, local_facts = (self._attention_section(row, expected[ref], scope, question) if self.attention
+                                            else self._module_section(row, expected[ref], scope, question))
                 except PrivacyError as error:
-                    reason = OverviewValidationError.REASONS.get(str(error), ("", ""))[0]
-                    if numeric_retry_used or reason != "numbers":
+                    reason = OverviewValidationError.REASONS.get(str(error), ('', ''))[0]
+                    if correction_used or not self._retryable(error):
                         raise
-                    # 同一前台提示含周期/时长等错误；只给第一处数字类失败一次局部修正。
+                    # 关注追问共用同一次预算；原错误正文不外发，纠错后仍完整校验。
                     self._remember_validation(error)
                     self._retry_used = True
-                    numeric_retry_used = True
-                    section, local_facts = self._retry_numeric_module(expected[ref], question, modules, request)
+                    correction_used = True
+                    section, local_facts = self._retry_module(expected[ref], question, modules, request,
+                                                            numeric=reason == 'numbers')
                 sections[ref] = section
                 facts.update(local_facts)
+        if self.attention:
+            # 全范围已检查，最终只呈现关注项；不再生成会重复正常模块的整体总结。
+            selected = [module for module in modules if sections.get(module['module_ref'], {}).get('needs_attention')]
+            module_ids = {item['public']['module_ref']: item['local']['module_id']
+                          for item in self.projection.fields.values()}
+            self.attention_module_ids = tuple(module_ids[module['module_ref']] for module in selected)
+            if selected:
+                answer = '需要关注的模块如下：\n\n' + '\n\n'.join(
+                    f"**{module['name']}**\n{sections[module['module_ref']]['text']}" for module in selected)
+            elif any(fact.get('status') == 'provided' for fact in facts.values()):
+                answer = '当前可确认的结果中，暂未发现需要重点关注的模块。'
+            else:
+                answer = '当前信息不足，暂无法确认需要关注的模块。'
+            return ('【演示数据】\n' if self.tools.is_demo else '') + answer, tuple(facts)
         # 只把有可说明内容的小结交给模型综合。已给出人工指引的模块留在原位置，
         # 避免汇总再次描述其数据是否提供，也不让模型引用这类模块推测结果。
         summary_modules = [m for m in available if not sections[m["module_ref"]]["needs_human"]]
@@ -852,14 +912,21 @@ class ReportOverview:
                 if any(has_application_count_details(checked['text'])
                        and set(checked['sources']) & set(unit_sources) for checked in summary_sections.values()):
                     text = remove_repeated_application_counts(text)
-                return clear_unasked_reason(text, question)
+                text = clear_unasked_reason(text, question)
+                # 原正文先经原有校验，再按既有规则省略重复细项；额外约束最终交付的断言。
+                # 原来源只收紧小结中已展示结论，不能为汇总补入新数字或其他模块来源。
+                claim_facts = [facts[ref] for ref in unit_sources]
+                check_phone_results(text, claim_facts)
+                check_application_counts(text, claim_facts,
+                                         {ref: module['name'] for ref, module in self.projection.modules.items()})
+                return text
 
             try:
                 try:
                     summary = checked_summary(response)
                 except PrivacyError as error:
                     reason = OverviewValidationError.REASONS.get(str(error), ("", ""))[0]
-                    if numeric_retry_used or reason != "numbers":
+                    if correction_used or not self._retryable(error):
                         raise
                     # 与模块段共用一次预算，重发的只有已校验小结。
                     self._remember_validation(error)
