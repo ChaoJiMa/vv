@@ -165,6 +165,8 @@ Python 依赖的最小正文结构示例：
 
 多主题资料的导入来源、覆盖数量与限制见 [多版本开发记录](../../development/agent-learning/2026-10-30-multiple-report-themes.md)。
 
+2026-11-30目录同步：`schema_version=2`保持不变，当前来源为`origin/report-server`固定提交`9c21099e475c854e6a30ded3ae6aea9903fdc84e`，共12主题、23666条定义。`source.file_sha256`记录权威表、两个原主题补充文件及`report-server/data/report-fields.json`的原始字节哈希。可选字段`viewer_reference`仅保存同模块和完整路径唯一匹配的2.0 `label/type/desc/path`，属于维护参照；不导入示例或旧映射，不更改当前主题的`name/path/frontend_processing/enum_mapping`，也不自动进入模型事实消息。树路径保留数组`[]`层级，冲突或无法绑定时不附加参照。路径读取新增`.176`等数字对象键语法，仅用于字典；数组下标仍须显式`[0]`。缺失、null、空白及0继续分开。具体数量、主题52目录变化及验证见[字段更新记录](../../development/agent-learning/2026-11-30-report-fields-refresh.md)。Java接口、模型工具及报告授权未变。
+
 ### Python 本地问法识别
 
 `report_questions.LocalQuestionResolver` 只在当前主题启用字段中匹配口语、模块关键词、
@@ -184,6 +186,10 @@ Python 依赖的最小正文结构示例：
 本地识别的原始实现记录见 [自然问法开发记录](../../development/agent-learning/2026-10-30-natural-questions.md)。
 
 ### Python AI分析协议（不是新增Java接口）
+
+2026-11-30运行时继续接入：`reports/updated_display.py`声明固定状态依赖并实现已核实的SSJ/社保规则；`display_values.py`集中状态哨兵及JS标量语义，原`display.py`导入接口保持兼容。SSJ按模块类型和严格布尔`available`核对，车辆数量仅接受实际数值；社保要求数值`flag=0`且严格布尔`found=true`。失败查询的残留值不出站，缺少总数不按明细计数。处罚明细在本地按enterpriseId绑定可见企业文案，同名选项编号区分，事实只输出企业文案与结果，不输出内部配对ID；未知ID的处罚不混入其他企业。
+
+`field_semantics.py`只为精确模块/路径提供经核实的别名、量词和释义。字段目录及事实允许可选短字符串`meaning`，当前白名单7项，经过原出站检查；它说明指标含义，不是报告取值，也不进入数字授权集合。原始`viewer_reference`、示例、旧枚举和任意文档说明不自动出站。共同客服规则区分含义与结果，客户正文禁止复述内部`meaning`键。`QuestionTargets`和本地查询共用别名，仍只绑定当前模板已登记来源；复合或未知诉求不能因命中别名而取得闭合查值资格。模型工具参数和Java接口未变，验证及未覆盖规则见[同一字段记录](../../development/agent-learning/2026-11-30-report-fields-refresh.md)。
 
 2026-11-11用户明确授权报告中的真实姓名、证件等也可交给模型解读，替代2026-10-31的四类个人信息排除要求。终端`main.new_conversation`显式使用`Conversation(..., strategy="analysis", allow_personal=True)`；`REPORT_EXTERNAL_MODEL=on`时，自然问题及按需读取的当前报告内容（含姓名、证件、手机号和地址）可发给所选模型。运行凭据仍不进入消息，Java登录、选报告及正文权限不变，模型没有切换业务用户或报告的工具。下述当前协议均以此终端模式为准；Python直接调用的allow_personal默认False，旧bulk/customer入口仍保持原个人信息过滤契约，不可用旧评测成绩代替新授权模式验收。厂商配置见[模型接入说明](model-providers.md)，本次验证见[持续开发记录](../../development/agent-learning/2026-11-02-ten-thousand-evaluation.md)。
 

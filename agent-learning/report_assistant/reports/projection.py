@@ -13,6 +13,7 @@ from report_assistant.security.answer_validation import NUMBER, STATISTIC
 from report_assistant.security.module_diagnostics import MAX_PERFORMANCE_ROWS, MAX_RESTRICTION_DATE_ROWS
 from report_assistant.reports.display import HIDDEN, MISSING, UNCONFIRMED, internal_display_field
 from report_assistant.reports.tools import field_window_label
+from report_assistant.reports.field_semantics import field_profile
 
 
 FACT_RULES = {
@@ -197,6 +198,15 @@ class FactProjection:
                            "window": "、".join(windows) or "未登记周期", "kind": kind},
                 "local": field,
             }
+            meaning = field_profile(field)['meaning']
+            if meaning:
+                try:
+                    guard.check_payload(meaning)
+                except PrivacyError:
+                    # 与本报告禁发凭据冲突的释义省略，不为说明文字放宽出站检查。
+                    pass
+                else:
+                    self.fields[ref]['public']['meaning'] = meaning
 
     def protocol_strings(self):
         """授权本地生成的引用、状态和固定解释；目录文本、周期原文及报告原值不进入集合。"""
@@ -205,7 +215,7 @@ class FactProjection:
             "fields": [], "modules": [], "next_offset": None, "total": 0,
             "coverage": self.coverage, "status": ["provided", "missing", "null", "empty", "withheld"],
             "detail_coverage": ["no_records", "unreported", "partial", "complete"],
-            "value": 0, "rule": list(self.rules.values()),
+            "value": 0, "meaning": "", "rule": list(self.rules.values()),
             "presentation": {"display_value": 0, "rank": None, "interval": None, "answer": ""},
         }
         return string_leaves(fixed) | self.fields.keys() | self.modules.keys()
@@ -349,6 +359,8 @@ class FactProjection:
                         text = "有相关记录，详细解读请稍后再试"
                     else:
                         text = str(value)
+                        if type(value) in (int, float):
+                            text += field_profile(self.fields[fact['field_ref']]['local'])['unit']
                     parts.append(f"{window}{label}显示为{text}。")
                 else:
                     parts.append(f"{fact['name']}暂时没有可确认的信息。")

@@ -103,7 +103,8 @@ def split_report_paths(path):
     if not isinstance(path, str) or not path:
         raise ValueError("字段路径格式错误。")
     paths = tuple(part.strip() for part in path.split("|"))
-    pattern = r"[A-Za-z_][A-Za-z_0-9]*(?:\.(?:[A-Za-z_][A-Za-z_0-9]*|\*)|\[\d*\])*"
+    # 新目录的ssjModules等容器以 .176 表示数字字典键；不能据此开放任意表达式。
+    pattern = r"[A-Za-z_][A-Za-z_0-9]*(?:\.(?:[A-Za-z_][A-Za-z_0-9]*|\d+|\*)|\[\d*\])*"
     if not all(re.fullmatch(pattern, part) for part in paths):
         raise ValueError("字段路径包含不支持的语法。")
     return paths
@@ -112,7 +113,7 @@ def split_report_paths(path):
 def read_report_path(data, path):
     """按已批准的字段路径读取 JSON，返回 present 标记以及存在时的 value。
 
-    支持字典层级、[数字] 数组下标/数字键、[] 数组遍历和 .* 动态对象键。
+    支持字典层级、.数字对象键、[数字] 数组下标/数字键、[] 数组遍历和 .* 动态对象键。
     候选路径分别返回 path/present/value，不推断网页的回退优先级。字段不存在时仅返回
     present=False；存在但值为 None、空字符串或 0 时仍保留原值，不能混为缺失。
     调用方负责先验证路径属于已登记字段，本函数不执行表达式、Python 或 SQL。

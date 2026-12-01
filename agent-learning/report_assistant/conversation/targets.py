@@ -14,6 +14,7 @@ from report_assistant.reports.score import score_family
 from report_assistant.conversation.service import local_service_topic
 from report_assistant.conversation.data_policy import excluded_personal_clause, declared_personal_clause, personal_target_text
 from report_assistant.reports.tools import field_matches_window, time_windows
+from report_assistant.reports.field_semantics import field_profile, matching_aliases
 
 
 # 规则描述业务意图，不包含题库ID、结果数字或具体报告路径。
@@ -63,6 +64,7 @@ def _closed_aliases(item, tools):
     """只为已绑定目标生成受控结果名称，不新增引用、业务概念或数据访问权限。"""
     name = normalize(item['public']['name'])
     aliases = {name}
+    aliases.update(field_profile(item['local'])['aliases'])
     if signature := _field_application(item):
         entity, metric, qualifiers = signature
         subject = ('非银行' if entity == 'nonbank' else '银行') + ''.join(qualifiers)
@@ -275,7 +277,8 @@ class QuestionTargets:
             entity_fragment = re.fullmatch(r'(?:(?:最近|过去|近)?(?:\d+|十二|十五|一个|[一二两三六七半])(?:个月|天|周|月|年))?(?:银行|非银行)(?:的)?', joined)
             if joined and not entity_fragment and not _TARGET_HINT.search(joined) and not any(
                     len(normalize(item['public']['name'])) >= 4
-                    and normalize(item['public']['name']) in joined for item in self.projection.fields.values()):
+                    and normalize(item['public']['name']) in joined for item in self.projection.fields.values()) and not any(
+                    matching_aliases(joined, item['local']) for item in self.projection.fields.values()):
                 self.ambiguous = True
         if re.search(r'今年|去年|本月|上个?月|这个月|上周|本周|未来|明年|下个?月', text):
             self.ambiguous = True
@@ -309,6 +312,13 @@ class QuestionTargets:
             # 同一句仍可能并列学历、余额等其他类型，不能命中申请后就提前收尾。
             matched_application = True
         selectors = []
+        alias_groups = {}
+        for ref, item in self.projection.fields.items():
+            for alias in matching_aliases(text, item['local']):
+                alias_groups.setdefault(alias, set()).add(ref)
+        for refs in alias_groups.values():
+            # 不同别名分别补齐；同一别名有多个来源仍交给_add标为歧义。
+            selectors.append(lambda item, group=refs: item['public']['field_ref'] in group)
         if self.projection.guard.allow_personal:
             # 只在已授权的当前报告目录中补齐个人资料目标，不赋予任意路径访问权。
             personal_text = personal_target_text(text)

@@ -1,6 +1,7 @@
 """从参考仓库同一 Git 提交导入全部报告主题的独立字段资料，不切换分支。"""
 
 import argparse
+import hashlib
 import json
 import re
 import subprocess
@@ -11,12 +12,15 @@ SOURCE_DIR = "docs/report-server/features/report-detail-ai/"
 AUTHORITATIVE = SOURCE_DIR + "authoritative-all-themes-fields.json"
 SUPPLEMENT = SOURCE_DIR + "rigorous-theme-core-modules.json"
 OTHER_SUPPLEMENT = SOURCE_DIR + "other-themes-core-modules.json"
+VIEWER_REFERENCE = "report-server/data/report-fields.json"
 OUTPUT = Path(__file__).resolve().parents[1] / "data" / "report_fields.json"
 
 
-def read_json(repo, revision, filename):
-    """从指定本地 Git 提交读取资料，不切换分支、不触发 fetch 或远程请求。"""
+def read_json(repo, revision, filename, *, digests=None):
+    """从指定提交读取JSON；可记录原始字节哈希，不切换分支或读取工作区覆盖文件。"""
     raw = subprocess.check_output(["git", "-C", str(repo), "show", f"{revision}:{filename}"])
+    if digests is not None:
+        digests[filename] = hashlib.sha256(raw).hexdigest()
     return json.loads(raw.decode("utf-8-sig"))
 
 
@@ -45,7 +49,37 @@ def walk_paths(value):
             yield from walk_paths(child)
 
 
-def build_catalog(authoritative, rigorous, other, source):
+def viewer_reference_index(viewer):
+    """按模块和完整结构路径索引2.0参考说明；不复制示例或借同名末级键猜字段。
+
+    旧接口树的类型/说明不具备当前主题限定，仅作为维护参照。静态及计算项不作
+    接口字段；数组子项保留[]，数字对象键统一为点键，避免层级或数组结构误匹配。
+    """
+    index = {}
+
+    def key(path):
+        return re.sub(r'\[(\d+)\]', r'.\1', path)
+
+    def walk(fields, prefix, module_id):
+        for field in fields:
+            name = field.get('key')
+            if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*|\d+', name):
+                # 动态企业名等特殊旧节点不能按字面值猜成接口键。
+                continue
+            path = prefix + '.' + name
+            if not field.get('displayOnly'):
+                reference = {k: field[k] for k in ('label', 'type', 'desc') if isinstance(field.get(k), str) and field[k]}
+                reference['path'] = path
+                index.setdefault((module_id, key(path)), []).append(reference)
+            suffix = '[]' if field.get('type') in ('array', 'list') else ''
+            walk(field.get('children', []), path + suffix, module_id)
+
+    for module in viewer.get('modules', []):
+        walk(module.get('fields', []), 'report', module['moduleId'])
+    return index
+
+
+def build_catalog(authoritative, rigorous, other, source, viewer=None):
     """按主题、模块和路径合并通用资料，返回多主题目录，不执行文件或网络操作。
 
     权威表决定展示字段、前端规则和枚举。其他主题不继承严谨版后端口径；
@@ -70,6 +104,8 @@ def build_catalog(authoritative, rigorous, other, source):
         group["rows"].append(row)
 
     catalogs = {}
+    references = viewer_reference_index(viewer) if viewer is not None else {}
+    reference_count, reference_conflicts = 0, 0
     window_labels = rigorous["pathConventions"]["placeholders"]["windowLabel"]
     for theme_id, group in sorted(rows_by_theme.items()):
         supplement = supplements[theme_id]
@@ -115,7 +151,7 @@ def build_catalog(authoritative, rigorous, other, source):
             if theme_id == 3 and module_id in (58, 59):
                 module_rules["gearRules"] = rigorous["gearRules"]
             source_files = module.get("sourceFiles", [module["component"]] if module.get("component") else [])
-            fields.append({
+            field = {
                 "module_id": module_id,
                 "module_name": row["模块名称"],
                 "name": row["展示字段名称"],
@@ -126,7 +162,16 @@ def build_catalog(authoritative, rigorous, other, source):
                 "backend_processing": extra.get("backendProcessing", ""),
                 "module_rules": module_rules,
                 "source_files": extra.get("sourceFiles", source_files),
-            })
+            }
+            reference_key = (module_id, re.sub(r'\[(\d+)\]', r'.\1', path))
+            matches = references.get(reference_key, [])
+            if len(matches) == 1:
+                field['viewer_reference'] = matches[0]
+                reference_count += 1
+            elif len(matches) > 1:
+                # 同一路径的多个旧节点有歧义时不选第一项，也不覆盖当前主题的权威说明。
+                reference_conflicts += 1
+            fields.append(field)
         catalogs[str(theme_id)] = {
             "theme": theme_id,
             "theme_name": group["name"],
@@ -141,6 +186,10 @@ def build_catalog(authoritative, rigorous, other, source):
             **source,
             "authoritative_file": AUTHORITATIVE,
             "supplement_files": [SUPPLEMENT, OTHER_SUPPLEMENT],
+            **({"reference_files": [VIEWER_REFERENCE],
+                "reference_scope": "2.0说明仅按同模块完整路径作维护参照，不覆盖主题展示规则，不把示例作为报告事实。",
+                "reference_fields": reference_count, "reference_conflicts": reference_conflicts}
+               if viewer is not None else {}),
             "rule": "展示字段及前端逻辑以权威表为准；补充资料按同主题、同模块、同路径匹配，口径冲突不猜选。",
             "unverified": rigorous.get("unverified", []) + ["其他主题为通用字段资料导入，未逐一实连验证真实报告或执行网页全部展示计算。"],
         },
@@ -154,12 +203,13 @@ def import_fields(repo, ref, output=OUTPUT):
     revision = subprocess.check_output(
         ["git", "-C", str(repo), "rev-parse", f"{ref}^{{commit}}"], text=True
     ).strip()
-    payload = build_catalog(
-        read_json(repo, revision, AUTHORITATIVE),
-        read_json(repo, revision, SUPPLEMENT),
-        read_json(repo, revision, OTHER_SUPPLEMENT),
-        {"repository": "vibecoding-workspace", "ref": ref, "revision": revision},
-    )
+    # 所有输入固定在同一提交并记录原始哈希，不能混入当前工作区或另一分支的说明。
+    digests = {}
+    authoritative, rigorous, other, viewer = [
+        read_json(repo, revision, filename, digests=digests)
+        for filename in (AUTHORITATIVE, SUPPLEMENT, OTHER_SUPPLEMENT, VIEWER_REFERENCE)]
+    payload = build_catalog(authoritative, rigorous, other,
+        {"repository": "vibecoding-workspace", "ref": ref, "revision": revision, "file_sha256": digests}, viewer)
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     # 只写通用字段资料；按 UTF-8/LF 输出，保证 Windows 与其他系统重导入结果一致。

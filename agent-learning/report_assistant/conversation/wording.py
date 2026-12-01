@@ -103,6 +103,8 @@ def clear_unasked_reason(text, question, facts=(), *, suggest_human=True):
 def metric_unit(fact):
     """按已登记指标名选择量词，未知指标不猜；记录数优先于一般次数。"""
     name = fact.get('name', '')
+    if name == '名下登记车辆总数':
+        return '辆'
     for marker, unit in (('记录数', '条'), ('机构数', '家'), ('次数', '次'), ('档位', '档')):
         if marker in name:
             return unit

@@ -3,6 +3,7 @@
 from copy import deepcopy
 from contextlib import redirect_stdout
 import io
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -15,7 +16,7 @@ from support import privacy as support
 from report_assistant.integrations.api import MY_REPORTS_PATH, ReportApi
 from report_assistant.conversation.session import Conversation
 from report_assistant.reports.tools import LocalReportTools, UnsupportedReportTheme, read_report_path
-from scripts.import_report_fields import AUTHORITATIVE, OTHER_SUPPLEMENT, SUPPLEMENT, build_catalog, import_fields
+from scripts.import_report_fields import AUTHORITATIVE, OTHER_SUPPLEMENT, SUPPLEMENT, VIEWER_REFERENCE, build_catalog, import_fields
 from support.privacy import FakeClient, NoExternalIO, fixtures
 
 
@@ -163,6 +164,16 @@ class MultiThemePathTests(NoExternalIO):
             {"path": "report.second", "present": True, "value": None}, {"path": "report.third", "present": False}]})
         self.assertFalse(read_report_path(data, "report.absent | report.third")["present"])
 
+    def test_numeric_dot_keys_only_read_objects_and_preserve_presence(self):
+        """新SSJ模块的数字点键读字典；数组下标仍须显式使用方括号。"""
+        data = {'report': {'ssjModules': {'176': {'vehicleCount': 0, 'rows': [{'plateNum': None}, {}]}}}}
+        self.assertEqual(read_report_path(data, 'report.ssjModules.176.vehicleCount'), {'present': True, 'value': 0})
+        self.assertEqual(read_report_path(data, 'report.ssjModules[176].rows[0].plateNum'), {'present': True, 'value': None})
+        self.assertEqual(read_report_path(data, 'report.ssjModules.176.rows[].plateNum'),
+                         {'present': True, 'value': [{'present': True, 'value': None}, {'present': False}]})
+        self.assertEqual(read_report_path(data, 'report.ssjModules.176.rows.0.plateNum'), {'present': False})
+        self.assertEqual(read_report_path(data, 'report.ssjModules.177.vehicleCount'), {'present': False})
+
     def test_expressions_are_rejected_instead_of_partially_tokenized(self):
         for path in ("report.x + report.y", "report.x || report.y", "report..x", "report.x()", "report['x']"):
             with self.subTest(path=path), self.assertRaises(ValueError):
@@ -191,6 +202,44 @@ class ThemeImportTests(NoExternalIO):
         for theme in (1, 50):
             self.assertEqual(catalog["themes"][str(theme)]["fields"][0]["backend_processing"], "")
 
+    def test_viewer_descriptions_are_scoped_references_not_theme_rules(self):
+        """2.0元信息只按模块与完整路径附加，不继承示例、枚举或覆盖主题规则。"""
+        authority, rigorous, other = import_fixtures()
+        viewer = {'modules': [
+            {'moduleId': 5, 'fields': [{'key': 'synthetic_score', 'label': '2.0名称', 'type': 'number',
+                'desc': '虚构2.0说明', 'example': 999, 'displayRule': {'mapping': {'1': '旧枚举'}}}]},
+            {'moduleId': 6, 'fields': [{'key': 'synthetic_score', 'label': '另一个模块', 'type': 'string', 'desc': '不能借用'}]}]}
+        catalog = build_catalog(authority, rigorous, other, {}, viewer)
+        for theme in (1, 3, 50):
+            field = catalog['themes'][str(theme)]['fields'][0]
+            self.assertEqual(field['name'], '分析指数')
+            self.assertEqual(field['frontend_processing'], f'权威规则{theme}')
+            self.assertEqual(field['enum_mapping'], f'虚构枚举{theme}')
+            self.assertEqual(field['viewer_reference'], {'label': '2.0名称', 'type': 'number',
+                                                        'desc': '虚构2.0说明', 'path': 'report.synthetic_score'})
+        self.assertEqual(catalog['source']['reference_fields'], 3)
+
+    def test_ambiguous_or_different_path_viewer_fields_are_not_selected(self):
+        authority, rigorous, other = import_fixtures()
+        fields = [{'key': 'synthetic_score', 'type': 'number', 'desc': '第一份说明'},
+                  {'key': 'synthetic_score', 'type': 'string', 'desc': '冲突说明'},
+                  {'key': 'wrapper', 'type': 'object', 'children': [{'key': 'synthetic_score', 'type': 'number'}]}]
+        catalog = build_catalog(authority, rigorous, other, {}, {'modules': [{'moduleId': 5, 'fields': fields}]})
+        self.assertEqual(catalog['source']['reference_conflicts'], 3)
+        self.assertTrue(all('viewer_reference' not in theme['fields'][0] for theme in catalog['themes'].values()))
+
+    def test_viewer_nested_array_reference_does_not_borrow_sibling_leaf(self):
+        authority, rigorous, other = import_fixtures()
+        authority['rows'][0]['报告数据字段路径'] = 'report[124].rows[].value'
+        authority['rows'][0]['模块ID'] = 124
+        viewer = {'modules': [{'moduleId': 124, 'fields': [{'key': '124', 'type': 'object', 'children': [
+            {'key': 'rows', 'type': 'array', 'children': [{'key': 'value', 'type': 'string', 'desc': '正确明细'}]},
+            {'key': 'other', 'type': 'array', 'children': [{'key': 'value', 'type': 'string', 'desc': '另一明细'}]}]}]}]}
+        catalog = build_catalog(authority, rigorous, other, {}, viewer)
+        field = catalog['themes']['1']['fields'][0]
+        self.assertEqual(field['viewer_reference']['desc'], '正确明细')
+        self.assertEqual(field['path'], 'report[124].rows[].value')
+
     def test_static_text_has_no_value_path_and_unknown_themes_fail_import(self):
         authority, rigorous, other = import_fixtures()
         authority["rows"][0]["报告数据字段路径"] = "（静态文案，无 report_data 路径）"
@@ -202,7 +251,8 @@ class ThemeImportTests(NoExternalIO):
 
     def test_import_reads_all_documents_from_one_pinned_revision(self):
         authority, rigorous, other = import_fixtures()
-        documents = {AUTHORITATIVE: authority, SUPPLEMENT: rigorous, OTHER_SUPPLEMENT: other}
+        documents = {AUTHORITATIVE: authority, SUPPLEMENT: rigorous, OTHER_SUPPLEMENT: other,
+                     VIEWER_REFERENCE: {'modules': []}}
         revision = "SYNTHETIC_PINNED_REVISION"
 
         def git(args, **kwargs):
@@ -218,4 +268,6 @@ class ThemeImportTests(NoExternalIO):
             output = Path(tmp) / "catalog.json"
             imported = import_fields(Path(tmp), "synthetic-ref", output)
             self.assertEqual(json.loads(output.read_text(encoding="utf-8")), imported)
-        self.assertEqual(calls.call_count, 4)
+            self.assertEqual(imported['source']['file_sha256'], {
+                name: hashlib.sha256(json.dumps(document).encode()).hexdigest() for name, document in documents.items()})
+        self.assertEqual(calls.call_count, 5)

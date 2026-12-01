@@ -224,6 +224,7 @@ class ChatGPTAuthTests(privacy.NoExternalIO):
                 patch.object(main, 'load_dotenv'), patch.object(main, 'configure_private_logging'), \
                 patch.object(main, 'default_history_path', return_value=Path(self.temp) / 'history.sqlite3'), \
                 patch.object(main, 'HistoryStore'), patch.object(model_runtime, 'ChatGPTAccount') as account, \
+                patch.object(model_runtime, 'model_http_client'), \
                 patch.object(model_runtime, 'ChatGPTPlanClient') as client, patch.object(model_runtime, 'OpenAIResponsesClient') as api_client, \
                 patch.object(main.LocalReportTools, 'demo', return_value=support.analysis_tools()), \
                 patch('builtins.input', return_value='exit'), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
@@ -247,6 +248,7 @@ class ChatGPTAuthTests(privacy.NoExternalIO):
     def test_evaluation_uses_saved_account_without_interactive_login(self):
         with ExitStack() as stack, patch.dict(os.environ, {'REPORT_MODEL_PROVIDER': 'openai', 'OPENAI_AUTH_MODE': 'chatgpt'}, clear=True), \
                 patch.object(model_runtime, 'ChatGPTAccount') as account, \
+                patch.object(model_runtime, 'model_http_client'), \
                 patch.object(model_runtime, 'ChatGPTPlanClient') as client:
             evaluate_customer.model_client(stack)
             account.return_value.ensure_authorized.assert_called_once_with(interactive=False)

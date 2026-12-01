@@ -30,6 +30,7 @@
 | [问答与模块取值的私有诊断](development/agent-learning/2026-11-16-private-failure-diagnostics.md) | 模型失败、校验证据、模块数据缺口的加密记录及维护方式 |
 | [每个模块分析失败修复](development/agent-learning/2026-11-17-each-module-analysis-failure.md) | 全模块问法、年份区间来源校验和整体总结引用 |
 | [报告模块结果与客户小结](development/agent-learning/2026-11-19-overview-result-coverage.md) | 申请次数、限高日期、社交风险、手机检测和履行状态 |
+| [字段目录及2.0说明更新](development/agent-learning/2026-11-30-report-fields-refresh.md) | 23666条字段、2.0参照、新版展示和别名释义接入、696项离线验证及剩余规则 |
 | [DeepSeek与GPT-6.1 Sol接入](development/agent-learning/2026-10-31-deepseek-provider.md) | 厂商切换、独立密钥、自定义网关、Responses与JSON兼容、Sol在线验证 |
 | [注释和规范建设记录](development/agent-learning/2026-10-30-comments-and-skill.md) | 中文注释、项目级 skill 及验证证据 |
 | [Java 接口对接说明](interfaces/agent-learning/java-business-api.md) | 验证码、登录、报告列表及正文接口契约 |

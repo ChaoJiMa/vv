@@ -10,52 +10,12 @@ from decimal import Decimal, ROUND_HALF_UP
 from report_assistant.security.redaction import REDACTED
 
 
-UNCONFIRMED = object()
-MISSING = object()
-HIDDEN = object()
+from report_assistant.reports.display_values import UNCONFIRMED, MISSING, HIDDEN, js_truthy, js_number, js_string
+from report_assistant.reports.updated_display import simple_source_formatter, updated_dependencies, updated_display
 GEAR_BOUNDS = {
     "D7": (0, 2, 3, 5, 7), "D15": (0, 2, 4, 6, 9), "M1": (0, 3, 6, 9, 15),
     "M3": (0, 5, 10, 17, 24), "M6": (0, 5, 10, 17, 24), "M12": (0, 5, 10, 17, 24),
 }
-
-
-def js_truthy(value):
-    """页面采用JavaScript真值：字符串0、空数组和空对象都是真，缺失是假。"""
-    if value is MISSING or value is None or value is False:
-        return False
-    if type(value) in (int, float):
-        return value != 0 and math.isfinite(value)
-    return value != "" if isinstance(value, str) else True
-
-
-def js_number(value):
-    """只实现显示器用到的标量Number转换；容器不猜隐式转换。"""
-    if value is MISSING:
-        return None
-    if value is None or value is False:
-        return 0
-    if value is True:
-        return 1
-    if not isinstance(value, (int, float, str)):
-        return None
-    try:
-        number = float(value.strip() or "0") if isinstance(value, str) else float(value)
-        return number if math.isfinite(number) else None
-    except (ValueError, OverflowError):
-        return None
-
-
-def js_string(value):
-    """仅对标量复现String，避免Python布尔和null文案与页面不同。"""
-    if value is MISSING:
-        return "undefined"
-    if value is None:
-        return "null"
-    if type(value) is bool:
-        return "true" if value else "false"
-    if type(value) is float and math.isfinite(value) and value.is_integer():
-        return str(int(value))
-    return str(value)
 
 
 def _enum(field):
@@ -245,7 +205,8 @@ def _formatter(field):
         return lambda v: v
     if rule.startswith("仅此字段为JavaScript真值时显示该行并输出原值"):
         return lambda v: v if js_truthy(v) else ""
-    return None
+    # 新版字段只接纳能证明绑定同一叶子的固定表达式；未知计算仍不执行。
+    return simple_source_formatter(field)
 
 
 def _amount_range_wan(value):
@@ -289,7 +250,7 @@ def display_dependencies(field):
         return tuple('report.gxOnlineDurationModel.' + key for key in ('code', 'queryResult', 'min', 'max'))
     if mid == 11 and re.fullmatch(r'report.ABNORMAL_LIST_[A-Z0-9_]+_(?:COUNT|DURATION)', path):
         return ('report.abnormalBehavior', path.removesuffix('DURATION') + 'COUNT') if path.endswith('DURATION') else ('report.abnormalBehavior',)
-    return ()
+    return updated_dependencies(field)
 
 
 def internal_display_field(field):
@@ -339,6 +300,9 @@ def display_field(field, value, present=True, *, dependencies=None, modules=(), 
     required = display_dependencies(field)
     if required and not all(key in deps for key in required):
         return UNCONFIRMED
+    handled, displayed = updated_display(field, value, present, deps, theme)
+    if handled:
+        return displayed
     if required and rule.startswith('QT 与 P2P'):
         # 同提交noneBankApply adapter实际先Number再相加，目录旧文案仍写直接+。
         # 两侧都缺失时保留缺失语义；已有一侧时按组件的Number||0处理。

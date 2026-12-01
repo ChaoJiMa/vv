@@ -5,6 +5,7 @@ import re
 import unicodedata
 
 from report_assistant.reports.tools import field_matches_window, is_application_total, time_windows
+from report_assistant.reports.field_semantics import matching_aliases
 
 
 def normalize(text):
@@ -168,6 +169,9 @@ class LocalQuestionResolver:
         if overview or any(word in text for word in ("分析报告", "分析一下报告", "分析这份报告", "解读报告", "解读一下报告", "看看报告", "看一下报告", "报告怎么样", "报告有哪些", "有什么内容", "能查什么", "有哪些模块")):
             return LocalQuery(message=self.guidance("可以逐项查看这份报告的字段值和登记规则，请选择一个模块或指标继续。"))
 
+        aliases = [field for field in self.fields if matching_aliases(text, field)]
+        if aliases:
+            return self._result(aliases, window, operation)
         # 先完整字段名，再以独立概念过滤；银行必须排除“非银行”，词组包含时保留长词组。
         exact = [f for f in self.fields if any(len(normalize(f.get(key, ""))) >= 2
                  and normalize(f.get(key, "")) in text for key in ("name", "path"))]

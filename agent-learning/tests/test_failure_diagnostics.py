@@ -745,6 +745,8 @@ class FailureDiagnosticTests(unittest.TestCase):
         legacy = Path(self.temporary.name) / "legacy.sqlite3"
         with sqlite3.connect(legacy) as connection:
             connection.execute("CREATE TABLE history (id INTEGER PRIMARY KEY, payload BLOB NOT NULL)")
+        # SQLite上下文只提交事务，必须显式关闭，避免新运行时延迟回收导致Windows文件锁。
+        connection.close()
         before_legacy = legacy.read_bytes()
         readonly = HistoryStore(legacy, readonly=True)
         try:
